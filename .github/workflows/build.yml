@@ -19,7 +19,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config libgtk-4-dev libvte-2.91-gtk4-dev libx11-dev
       - name: Build and package
         run: sh scripts/package-linux.sh ddterm-linux-amd64.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ddterm-linux-amd64
           path: ddterm-linux-amd64.tar.gz
