@@ -1,0 +1,26 @@
+name: Build ddterm
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-amd64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libgtk-4-dev libvte-2.91-gtk4-dev libx11-dev
+      - name: Build and package
+        run: sh scripts/package-linux.sh ddterm-linux-amd64.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ddterm-linux-amd64
+          path: ddterm-linux-amd64.tar.gz
+          if-no-files-found: error
