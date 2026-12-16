@@ -29,7 +29,8 @@ pub(crate) enum PreferenceChange {
 }
 
 pub(crate) struct SettingsPanel {
-    pub(crate) widget: gtk::ScrolledWindow,
+    pub(crate) widget: gtk::Box,
+    scroll: gtk::ScrolledWindow,
     save_error: gtk::Label,
 }
 
@@ -52,13 +53,25 @@ impl SettingsPanel {
             .margin_start(12)
             .margin_end(12)
             .build();
-        let widget = gtk::ScrolledWindow::builder()
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let scroll = gtk::ScrolledWindow::builder()
+            .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .child(&items)
             .build();
         widget.add_css_class("ddterm-settings");
         widget.update_property(&[gtk::accessible::Property::Label("Settings")]);
+        widget.append(&scroll);
+        widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let version = gtk::Label::builder()
+            .label(crate::VERSION)
+            .selectable(true)
+            .css_classes(["dim-label", "ddterm-version"])
+            .margin_top(6)
+            .margin_bottom(6)
+            .build();
+        widget.append(&version);
 
         let save_error = gtk::Label::builder()
             .accessible_role(gtk::AccessibleRole::Alert)
@@ -264,7 +277,11 @@ impl SettingsPanel {
         });
         append_setting(&items, "Scrollback lines", &scrollback, Some("per tab"));
 
-        Self { widget, save_error }
+        Self {
+            widget,
+            scroll,
+            save_error,
+        }
     }
 
     pub(crate) fn show_save_error(&self, message: Option<&str>) {
@@ -272,7 +289,7 @@ impl SettingsPanel {
         self.save_error.set_text(message.unwrap_or_default());
         self.save_error.set_visible(message.is_some());
         if reveal {
-            let scroll = self.widget.vadjustment();
+            let scroll = self.scroll.vadjustment();
             scroll.set_value(scroll.lower());
         }
     }

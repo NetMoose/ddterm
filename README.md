@@ -7,15 +7,24 @@ ddterm показывает или скрывает терминал по сис
 
 ## Установка на Linux Mint 22.3 и Ubuntu 24.04
 
-Скачайте архив `ddterm-linux-amd64.tar.gz` из GitHub Releases или из артефактов сборки. В архив входят VTE и нужные ей библиотеки ICU 74. GTK 4.10 или новее и остальные системные библиотеки берутся из системы.
+Скачайте архив `ddterm-<версия>-linux-amd64.tar.gz` из GitHub Releases или из артефактов сборки. В архив входят VTE и нужные ей библиотеки ICU 74. GTK 4.10 или новее и остальные системные библиотеки берутся из системы.
+
+В примере используется версия 0.6.0. Подставьте имя скачанного файла. Для опубликованного релиза v0.5.0 и более ранних выпусков используйте `ddterm-linux-amd64.tar.gz` и пропустите проверку `--version`.
 
 ```sh
 mkdir -p "$HOME/.local/opt/ddterm"
-tar -xzf ddterm-linux-amd64.tar.gz -C "$HOME/.local/opt/ddterm"
+tar -xzf ddterm-0.6.0-linux-amd64.tar.gz -C "$HOME/.local/opt/ddterm"
+"$HOME/.local/opt/ddterm/ddterm" --version
 "$HOME/.local/opt/ddterm/ddterm" toggle
 ```
 
 Сохраняйте каталог `lib/` рядом с бинарником. Команда открывает окно, а повторный вызов его скрывает.
+
+## Как узнать версию
+
+В корне нового архива файл `VERSION` содержит номер версии. Команды `ddterm --version` и `ddterm -V` выводят версию вызванного файла, например `ddterm 0.6.0`, даже без графического сеанса.
+
+Внизу **Settings** закреплена версия запущенного процесса. Подпись можно выделить и скопировать. Если вы обновили файлы во время работы ddterm, новую версию в Settings вы увидите после перезапуска приложения.
 
 ## Горячая клавиша
 
@@ -71,15 +80,16 @@ ddterm автоматически сохраняет настройки в `$XDG
 docker build --platform linux/amd64 -t ddterm-build:ubuntu24.04 - < Dockerfile
 mkdir -p target/release
 docker run --rm --platform linux/amd64 \
+    --workdir /work \
     --user "$(id -u):$(id -g)" \
     --mount "type=bind,src=$PWD,dst=/work" \
     --env CARGO_HOME=/tmp/ddterm-cargo \
     --env CARGO_TARGET_DIR=/tmp/ddterm-target \
     ddterm-build:ubuntu24.04 \
-    sh scripts/package-linux.sh target/release/ddterm-linux-amd64.tar.gz
+    sh -ec 'archive=$(sh scripts/package-linux.sh) && cp -v "$archive" target/release/'
 ```
 
-Архив с ddterm, VTE и ICU появится в `target/release/ddterm-linux-amd64.tar.gz` на хосте. Dockerfile берёт готовые Rust и Cargo из официального образа `rust:1.100.1-slim-bookworm`. GTK и VTE для сборки берутся из Ubuntu 24.04, общей пакетной базы с Linux Mint 22.3. При загрузке образов, пакетов и зависимостей Cargo понадобится интернет.
+Архив с ddterm, VTE и ICU появится в `target/release/ddterm-<версия>-linux-amd64.tar.gz` на хосте. Dockerfile берёт готовые Rust и Cargo из официального образа `rust:1.100.1-slim-bookworm`. GTK и VTE для сборки берутся из Ubuntu 24.04, общей пакетной базы с Linux Mint 22.3. При загрузке образов, пакетов и зависимостей Cargo понадобится интернет.
 
 ### На хосте
 

@@ -13,7 +13,8 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 
 const APP_ID: &str = "com.github.NetMoose.ddterm";
-const USAGE: &str = "Usage: ddterm toggle";
+const VERSION: &str = concat!("ddterm ", env!("CARGO_PKG_VERSION"));
+const USAGE: &str = "Usage: ddterm toggle | --version | -V | --help | -h";
 
 fn main() -> glib::ExitCode {
     let mut args = env::args_os().skip(1);
@@ -23,6 +24,10 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::FAILURE;
     }
     match command.as_deref().and_then(OsStr::to_str) {
+        Some("--version" | "-V") => {
+            println!("{VERSION}");
+            return glib::ExitCode::SUCCESS;
+        }
         Some("--help" | "-h") => {
             println!("{USAGE}");
             return glib::ExitCode::SUCCESS;

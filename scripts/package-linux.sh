@@ -2,7 +2,6 @@
 set -eu
 
 release_dir=${CARGO_TARGET_DIR:-target}/release
-archive=${1:-"$release_dir/ddterm-linux-amd64.tar.gz"}
 vte_package=libvte-2.91-gtk4-0
 vte_library=libvte-2.91-gtk4.so.0
 vte_libdir=$(pkg-config --variable=libdir vte-2.91-gtk4)
@@ -26,4 +25,15 @@ printf 'Ubuntu source package vte2.91 %s\nhttps://launchpad.net/ubuntu/+source/v
 printf 'Ubuntu source package icu %s\nhttps://launchpad.net/ubuntu/+source/icu/%s\n' \
     "$icu_version" "$icu_version" > "$bundle/licenses/ICU-source.txt"
 
-tar -czf "$archive" -C "$bundle" ddterm lib licenses
+banner=$("$bundle/ddterm" --version)
+version=${banner#ddterm }
+if [ "$banner" != "ddterm $version" ] ||
+    [ "$version" != "${version%%[[:space:]]*}" ] ||
+    ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+    echo "Unexpected ddterm --version output: $banner" >&2
+    exit 1
+fi
+printf '%s\n' "$version" > "$bundle/VERSION"
+archive=${1:-"$release_dir/ddterm-$version-linux-amd64.tar.gz"}
+tar -czf "$archive" -C "$bundle" ddterm VERSION lib licenses
+printf '%s\n' "$archive"
