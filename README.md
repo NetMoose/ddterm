@@ -7,7 +7,7 @@ ddterm показывает или скрывает терминал по сис
 
 ## Установка на Linux Mint 22.3 и Ubuntu 24.04
 
-Скачайте архив `ddterm-linux-amd64.tar.gz` из GitHub Releases или из артефактов сборки. VTE входит в архив. GTK 4 и его зависимости берутся из системы. На проверенной системе Mint 22.3 с Cinnamon GTK 4 уже был установлен, поэтому хватило распаковки архива.
+Скачайте архив `ddterm-linux-amd64.tar.gz` из GitHub Releases или из артефактов сборки. В архив входят VTE и нужные ей библиотеки ICU 74. GTK 4.10 или новее и остальные системные библиотеки берутся из системы.
 
 ```sh
 mkdir -p "$HOME/.local/opt/ddterm"
@@ -60,7 +60,7 @@ docker run --rm --platform linux/amd64 \
     sh scripts/package-linux.sh target/release/ddterm-linux-amd64.tar.gz
 ```
 
-Архив с ddterm и libvte появится в `target/release/ddterm-linux-amd64.tar.gz` на хосте. Dockerfile берёт готовые Rust и Cargo из официального образа `rust:1.100.1-slim-bookworm`. GTK и VTE для сборки берутся из Ubuntu 24.04, общей пакетной базы с Linux Mint 22.3. При загрузке образов, пакетов и зависимостей Cargo понадобится интернет.
+Архив с ddterm, VTE и ICU появится в `target/release/ddterm-linux-amd64.tar.gz` на хосте. Dockerfile берёт готовые Rust и Cargo из официального образа `rust:1.100.1-slim-bookworm`. GTK и VTE для сборки берутся из Ubuntu 24.04, общей пакетной базы с Linux Mint 22.3. При загрузке образов, пакетов и зависимостей Cargo понадобится интернет.
 
 ### На хосте
 
@@ -71,4 +71,4 @@ sudo apt install build-essential pkg-config libgtk-4-dev libvte-2.91-gtk4-dev li
 sh scripts/package-linux.sh
 ```
 
-Архив появится в `target/release/`. В каталоге `licenses/` внутри архива находятся лицензии и ссылка на исходный пакет поставляемой версии VTE.
+Архив появится в `target/release/`. В каталоге `licenses/` внутри архива находятся лицензии и ссылки на исходные пакеты VTE и ICU.
