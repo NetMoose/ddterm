@@ -3,7 +3,8 @@ use std::rc::Rc;
 use gtk::{gdk, pango, prelude::*};
 
 use crate::preferences::{
-    Preferences, WAYLAND_MAX_HEIGHT, WAYLAND_MIN_HEIGHT, X11_MAX_HEIGHT, X11_MIN_HEIGHT,
+    MIN_SCROLLBACK_LINES, Preferences, WAYLAND_MAX_HEIGHT, WAYLAND_MIN_HEIGHT, WindowEdge,
+    X11_MAX_HEIGHT, X11_MAX_WIDTH, X11_MIN_HEIGHT, X11_MIN_WIDTH,
 };
 use crate::tab_titles::TabTitleFormat;
 
@@ -13,10 +14,18 @@ pub(crate) enum PreferenceChange {
     Background(gdk::RGBA),
     Transparency(u8),
     X11Height(u8),
+    X11Width(u8),
+    X11Edge(WindowEdge),
     ShowOnPointerMonitor(bool),
     WaylandHeight(i32),
     UseVteTitles(bool),
     TabTitleFormat(TabTitleFormat),
+    InheritWorkingDirectory(bool),
+    HighlightTabActivity(bool),
+    HideOnFocusLoss(bool),
+    ConfirmCloseBusyTab(bool),
+    ScrollbackLines(i32),
+    ScrollOnOutput(bool),
 }
 
 pub(crate) struct SettingsPanel {
@@ -30,6 +39,7 @@ impl SettingsPanel {
         default_font: &pango::FontDescription,
         default_foreground: gdk::RGBA,
         default_background: gdk::RGBA,
+        scroll_defaults: (i32, bool),
         is_x11: bool,
         on_change: impl Fn(PreferenceChange) + 'static,
     ) -> Self {
@@ -140,6 +150,35 @@ impl SettingsPanel {
         append_setting(&items, "Window height", &height, Some(unit));
 
         if is_x11 {
+            let width = spin_button(
+                X11_MIN_WIDTH,
+                X11_MAX_WIDTH,
+                i32::from(preferences.x11_width),
+            );
+            width.connect_value_changed({
+                let on_change = on_change.clone();
+                move |spin| on_change(PreferenceChange::X11Width(spin.value_as_int() as u8))
+            });
+            append_setting(&items, "Window width", &width, Some("%"));
+
+            let edge = gtk::DropDown::from_strings(&["Top", "Bottom"]);
+            edge.set_selected(match preferences.x11_edge {
+                WindowEdge::Top => 0,
+                WindowEdge::Bottom => 1,
+            });
+            edge.connect_selected_notify({
+                let on_change = on_change.clone();
+                move |dropdown| {
+                    let edge = match dropdown.selected() {
+                        0 => WindowEdge::Top,
+                        1 => WindowEdge::Bottom,
+                        _ => return,
+                    };
+                    on_change(PreferenceChange::X11Edge(edge));
+                }
+            });
+            append_setting(&items, "Window edge", &edge, None);
+
             let follow_pointer = gtk::CheckButton::with_label("Show on monitor under pointer");
             follow_pointer.set_active(preferences.show_on_pointer_monitor);
             follow_pointer.connect_toggled({
@@ -163,14 +202,67 @@ impl SettingsPanel {
                 on_change(PreferenceChange::UseVteTitles(toggle.is_active()));
             }
         });
-        format.connect_selected_notify(move |dropdown| {
-            if let Some(&(format, _, _)) = TabTitleFormat::OPTIONS.get(dropdown.selected() as usize)
-            {
-                on_change(PreferenceChange::TabTitleFormat(format));
+        format.connect_selected_notify({
+            let on_change = on_change.clone();
+            move |dropdown| {
+                if let Some(&(format, _, _)) =
+                    TabTitleFormat::OPTIONS.get(dropdown.selected() as usize)
+                {
+                    on_change(PreferenceChange::TabTitleFormat(format));
+                }
             }
         });
         items.append(&use_titles);
         append_setting(&items, "Tab title format", &format, None);
+
+        let toggles = [
+            (
+                "Open new tabs in current directory",
+                preferences.inherit_working_directory,
+                PreferenceChange::InheritWorkingDirectory as fn(bool) -> PreferenceChange,
+            ),
+            (
+                "Highlight background tab activity",
+                preferences.highlight_tab_activity,
+                PreferenceChange::HighlightTabActivity,
+            ),
+            (
+                "Hide on focus loss",
+                preferences.hide_on_focus_loss,
+                PreferenceChange::HideOnFocusLoss,
+            ),
+            (
+                "Confirm closing busy tabs",
+                preferences.confirm_close_busy_tab,
+                PreferenceChange::ConfirmCloseBusyTab,
+            ),
+            (
+                "Scroll on output",
+                preferences.scroll_on_output.unwrap_or(scroll_defaults.1),
+                PreferenceChange::ScrollOnOutput,
+            ),
+        ];
+        for (label, active, change) in toggles {
+            let toggle = gtk::CheckButton::with_label(label);
+            toggle.set_active(active);
+            let on_change = on_change.clone();
+            toggle.connect_toggled(move |button| on_change(change(button.is_active())));
+            items.append(&toggle);
+        }
+
+        let scrollback = spin_button(
+            MIN_SCROLLBACK_LINES,
+            i32::MAX,
+            preferences.scrollback_lines.unwrap_or(scroll_defaults.0),
+        );
+        scrollback.set_width_chars(10);
+        scrollback.set_tooltip_text(Some(
+            "-1 keeps unlimited history. Lowering the limit can discard older output.",
+        ));
+        scrollback.connect_value_changed(move |spin| {
+            on_change(PreferenceChange::ScrollbackLines(spin.value_as_int()));
+        });
+        append_setting(&items, "Scrollback lines", &scrollback, Some("per tab"));
 
         Self { widget, save_error }
     }

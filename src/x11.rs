@@ -1,5 +1,7 @@
+use crate::preferences::WindowEdge;
 use gtk::prelude::*;
 use x11rb::connection::Connection;
+use x11rb::properties::WmSizeHints;
 use x11rb::protocol::randr;
 use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, Gravity};
 
@@ -9,7 +11,13 @@ pub(crate) enum MonitorTarget {
     Current,
 }
 
-pub(crate) fn place_at_top(window: &gtk::Window, height_percent: u8, target: MonitorTarget) {
+pub(crate) fn place_window(
+    window: &gtk::Window,
+    height_percent: u8,
+    width_percent: u8,
+    edge: WindowEdge,
+    target: MonitorTarget,
+) {
     let Some(surface) = window.surface().and_downcast::<gdk_x11::X11Surface>() else {
         return;
     };
@@ -20,6 +28,8 @@ pub(crate) fn place_at_top(window: &gtk::Window, height_percent: u8, target: Mon
         display.name().as_str(),
         surface.xid() as u32,
         height_percent,
+        width_percent,
+        edge,
         target,
     ) {
         eprintln!("ddterm: could not place X11 window: {error}");
@@ -30,6 +40,8 @@ fn move_to_work_area(
     display: &str,
     window: u32,
     height_percent: u8,
+    width_percent: u8,
+    edge: WindowEdge,
     target: MonitorTarget,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (connection, screen_number) = x11rb::connect(Some(display))?;
@@ -110,7 +122,7 @@ fn move_to_work_area(
             screen.height_in_pixels.into(),
         ),
     };
-    let (x, y, width, height) = match area.value32().map(Iterator::collect::<Vec<_>>).as_deref() {
+    let work_area = match area.value32().map(Iterator::collect::<Vec<_>>).as_deref() {
         Some(&[x, y, width, height]) => {
             let left = monitor_x.max(x as i32);
             let top = monitor_y.max(y as i32);
@@ -124,19 +136,21 @@ fn move_to_work_area(
         }
         _ => (monitor_x, monitor_y, monitor_width, monitor_height),
     };
+    // Center and align using the size the window manager can actually grant.
+    let minimum_size = WmSizeHints::get_normal_hints(&connection, window)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok().flatten())
+        .and_then(|hints| hints.min_size)
+        .unwrap_or((1, 1));
+    let (x, y, width, height) =
+        window_geometry(work_area, height_percent, width_percent, edge, minimum_size);
     // EWMH expects gravity, X/Y/width/height flags and the application source.
     let flags = u32::from(Gravity::NORTH_WEST) | (0b1111 << 8) | (1 << 12);
     let message = ClientMessageEvent::new(
         32,
         window,
         move_atom,
-        [
-            flags,
-            x as u32,
-            y as u32,
-            width as u32,
-            (height * i32::from(height_percent) / 100).max(1) as u32,
-        ],
+        [flags, x as u32, y as u32, width as u32, height as u32],
     );
     connection
         .send_event(
@@ -147,6 +161,23 @@ fn move_to_work_area(
         )?
         .check()?;
     Ok(())
+}
+
+fn window_geometry(
+    (x, y, work_width, work_height): (i32, i32, i32, i32),
+    height_percent: u8,
+    width_percent: u8,
+    edge: WindowEdge,
+    (minimum_width, minimum_height): (i32, i32),
+) -> (i32, i32, i32, i32) {
+    let width = (work_width * i32::from(width_percent) / 100).max(minimum_width.max(1));
+    let height = (work_height * i32::from(height_percent) / 100).max(minimum_height.max(1));
+    let left = x + (work_width - width) / 2;
+    let top = match edge {
+        WindowEdge::Top => y,
+        WindowEdge::Bottom => y + work_height - height,
+    };
+    (left, top, width, height)
 }
 
 fn choose_monitor(
@@ -174,6 +205,27 @@ fn choose_monitor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aligns_full_width_with_top_and_centers_partial_width_at_bottom() {
+        let work_area = (-800, 140, 800, 550);
+        assert_eq!(
+            window_geometry(work_area, 40, 100, WindowEdge::Top, (1, 1)),
+            (-800, 140, 800, 220)
+        );
+        assert_eq!(
+            window_geometry(work_area, 40, 75, WindowEdge::Bottom, (1, 1)),
+            (-700, 470, 600, 220)
+        );
+    }
+
+    #[test]
+    fn aligns_using_the_window_minimum_size_when_it_exceeds_the_requested_size() {
+        assert_eq!(
+            window_geometry((16, 24, 800, 600), 15, 50, WindowEdge::Bottom, (440, 120)),
+            (196, 504, 440, 120)
+        );
+    }
 
     #[test]
     fn selects_monitor_by_position_with_primary_and_first_fallbacks() {
