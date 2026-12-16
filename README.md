@@ -40,6 +40,28 @@ ddterm автоматически сохраняет настройки в `$XDG
 
 ## Сборка
 
+### В Docker
+
+Для сборки под Linux amd64 на хосте нужен Docker. Выполните команды из корня репозитория.
+
+```sh
+docker build --platform linux/amd64 -t ddterm-build:ubuntu24.04 - < Dockerfile
+mkdir -p target/release
+docker run --rm --platform linux/amd64 \
+    --user "$(id -u):$(id -g)" \
+    --mount "type=bind,src=$PWD,dst=/work" \
+    --env CARGO_HOME=/tmp/ddterm-cargo \
+    --env CARGO_TARGET_DIR=/tmp/ddterm-target \
+    ddterm-build:ubuntu24.04 \
+    sh scripts/package-linux.sh target/release/ddterm-linux-amd64.tar.gz
+```
+
+Архив с ddterm и libvte появится в `target/release/ddterm-linux-amd64.tar.gz` на хосте. Dockerfile берёт готовые Rust и Cargo из официального образа `rust:1.100.1-slim-bookworm`. GTK и VTE для сборки берутся из Ubuntu 24.04, общей пакетной базы с Linux Mint 22.3. При загрузке образов, пакетов и зависимостей Cargo понадобится интернет.
+
+### На хосте
+
+Установите Rust и Cargo, затем выполните команды в Linux Mint 22.3 или Ubuntu 24.04.
+
 ```sh
 sudo apt install build-essential pkg-config libgtk-4-dev libvte-2.91-gtk4-dev libx11-dev
 sh scripts/package-linux.sh
