@@ -5,6 +5,7 @@ use gtk::{gdk, pango, prelude::*};
 use crate::preferences::{
     Preferences, WAYLAND_MAX_HEIGHT, WAYLAND_MIN_HEIGHT, X11_MAX_HEIGHT, X11_MIN_HEIGHT,
 };
+use crate::tab_titles::TabTitleFormat;
 
 pub(crate) enum PreferenceChange {
     Font(pango::FontDescription),
@@ -13,6 +14,8 @@ pub(crate) enum PreferenceChange {
     Transparency(u8),
     X11Height(u8),
     WaylandHeight(i32),
+    UseVteTitles(bool),
+    TabTitleFormat(TabTitleFormat),
 }
 
 pub(crate) struct SettingsPanel {
@@ -122,15 +125,41 @@ impl SettingsPanel {
                 "px",
             )
         };
-        height.connect_value_changed(move |spin| {
-            let value = spin.value_as_int();
-            on_change(if is_x11 {
-                PreferenceChange::X11Height(value as u8)
-            } else {
-                PreferenceChange::WaylandHeight(value)
-            });
+        height.connect_value_changed({
+            let on_change = on_change.clone();
+            move |spin| {
+                let value = spin.value_as_int();
+                on_change(if is_x11 {
+                    PreferenceChange::X11Height(value as u8)
+                } else {
+                    PreferenceChange::WaylandHeight(value)
+                });
+            }
         });
         append_setting(&items, "Window height", &height, Some(unit));
+
+        let use_titles = gtk::CheckButton::with_label("Use VTE titles");
+        use_titles.set_active(preferences.use_vte_titles);
+        let format =
+            gtk::DropDown::from_strings(&TabTitleFormat::OPTIONS.map(|(_, label, _)| label));
+        format.set_selected(preferences.tab_title_format.position());
+        format.set_sensitive(preferences.use_vte_titles);
+        use_titles.connect_toggled({
+            let format = format.clone();
+            let on_change = on_change.clone();
+            move |toggle| {
+                format.set_sensitive(toggle.is_active());
+                on_change(PreferenceChange::UseVteTitles(toggle.is_active()));
+            }
+        });
+        format.connect_selected_notify(move |dropdown| {
+            if let Some(&(format, _, _)) = TabTitleFormat::OPTIONS.get(dropdown.selected() as usize)
+            {
+                on_change(PreferenceChange::TabTitleFormat(format));
+            }
+        });
+        items.append(&use_titles);
+        append_setting(&items, "Tab title format", &format, None);
 
         Self { widget, save_error }
     }

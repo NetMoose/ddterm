@@ -1,5 +1,6 @@
 mod preferences;
 mod settings_panel;
+mod tab_titles;
 mod window;
 mod x11;
 
