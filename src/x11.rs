@@ -3,7 +3,13 @@ use x11rb::connection::Connection;
 use x11rb::protocol::randr;
 use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, Gravity};
 
-pub(crate) fn place_at_top(window: &gtk::Window, height_percent: u8) {
+pub(crate) enum MonitorTarget {
+    Primary,
+    Pointer,
+    Current,
+}
+
+pub(crate) fn place_at_top(window: &gtk::Window, height_percent: u8, target: MonitorTarget) {
     let Some(surface) = window.surface().and_downcast::<gdk_x11::X11Surface>() else {
         return;
     };
@@ -14,6 +20,7 @@ pub(crate) fn place_at_top(window: &gtk::Window, height_percent: u8) {
         display.name().as_str(),
         surface.xid() as u32,
         height_percent,
+        target,
     ) {
         eprintln!("ddterm: could not place X11 window: {error}");
     }
@@ -23,6 +30,7 @@ fn move_to_work_area(
     display: &str,
     window: u32,
     height_percent: u8,
+    target: MonitorTarget,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (connection, screen_number) = x11rb::connect(Some(display))?;
     let screen = &connection.setup().roots[screen_number];
@@ -60,10 +68,33 @@ fn move_to_work_area(
         .and_then(|cookie| cookie.reply().ok())
         .map(|reply| reply.monitors)
         .unwrap_or_default();
-    let monitor = monitors
-        .iter()
-        .find(|monitor| monitor.primary)
-        .or_else(|| monitors.first());
+    let position = match target {
+        MonitorTarget::Primary => None,
+        MonitorTarget::Pointer => connection
+            .query_pointer(root)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .filter(|reply| reply.same_screen)
+            .map(|reply| (reply.root_x, reply.root_y)),
+        MonitorTarget::Current => connection
+            .get_geometry(window)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .and_then(|geometry| {
+                connection
+                    .translate_coordinates(
+                        window,
+                        root,
+                        (geometry.width / 2) as i16,
+                        (geometry.height / 2) as i16,
+                    )
+                    .ok()
+            })
+            .and_then(|cookie| cookie.reply().ok())
+            .filter(|reply| reply.same_screen)
+            .map(|reply| (reply.dst_x, reply.dst_y)),
+    };
+    let monitor = choose_monitor(&monitors, position);
     let (monitor_x, monitor_y, monitor_width, monitor_height): (i32, i32, i32, i32) = match monitor
     {
         Some(monitor) => (
@@ -116,4 +147,79 @@ fn move_to_work_area(
         )?
         .check()?;
     Ok(())
+}
+
+fn choose_monitor(
+    monitors: &[randr::MonitorInfo],
+    position: Option<(i16, i16)>,
+) -> Option<&randr::MonitorInfo> {
+    let primary = monitors.iter().find(|monitor| monitor.primary);
+    if let Some((x, y)) = position {
+        let contains = |monitor: &&randr::MonitorInfo| {
+            let (left, top) = (i32::from(monitor.x), i32::from(monitor.y));
+            let (x, y) = (i32::from(x), i32::from(y));
+            (left..left + i32::from(monitor.width)).contains(&x)
+                && (top..top + i32::from(monitor.height)).contains(&y)
+        };
+        if let Some(monitor) = primary
+            .filter(contains)
+            .or_else(|| monitors.iter().find(contains))
+        {
+            return Some(monitor);
+        }
+    }
+    primary.or_else(|| monitors.first())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_monitor_by_position_with_primary_and_first_fallbacks() {
+        let monitors = [
+            randr::MonitorInfo {
+                name: 1,
+                x: -800,
+                y: 120,
+                width: 800,
+                height: 600,
+                ..Default::default()
+            },
+            randr::MonitorInfo {
+                name: 2,
+                primary: true,
+                width: 1920,
+                height: 1080,
+                ..Default::default()
+            },
+        ];
+        let selected = |position| choose_monitor(&monitors, position).map(|monitor| monitor.name);
+        assert_eq!(selected(Some((-1, 120))), Some(1));
+        assert_eq!(selected(Some((0, 120))), Some(2));
+        assert_eq!(selected(Some((-1, 119))), Some(2));
+        assert_eq!(selected(None), Some(2));
+        assert_eq!(choose_monitor(&monitors[..1], None).unwrap().name, 1);
+        assert!(choose_monitor(&[], Some((0, 0))).is_none());
+    }
+
+    #[test]
+    fn prefers_primary_when_monitor_rectangles_overlap() {
+        let monitors = [
+            randr::MonitorInfo {
+                name: 1,
+                width: 800,
+                height: 600,
+                ..Default::default()
+            },
+            randr::MonitorInfo {
+                name: 2,
+                primary: true,
+                width: 800,
+                height: 600,
+                ..Default::default()
+            },
+        ];
+        assert_eq!(choose_monitor(&monitors, Some((4, 5))).unwrap().name, 2);
+    }
 }

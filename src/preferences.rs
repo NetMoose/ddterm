@@ -21,6 +21,7 @@ pub(crate) struct Preferences {
     pub(crate) background: Option<gdk::RGBA>,
     pub(crate) transparency: u8,
     pub(crate) x11_height: u8,
+    pub(crate) show_on_pointer_monitor: bool,
     pub(crate) wayland_height: i32,
     pub(crate) use_vte_titles: bool,
     pub(crate) tab_title_format: TabTitleFormat,
@@ -34,6 +35,7 @@ impl Default for Preferences {
             background: None,
             transparency: 0,
             x11_height: 50,
+            show_on_pointer_monitor: false,
             wayland_height: 420,
             use_vte_titles: false,
             tab_title_format: TabTitleFormat::Full,
@@ -88,6 +90,9 @@ impl Preferences {
                 .map_or(defaults.transparency, |value| value as u8),
             x11_height: integer("x11-height", X11_MIN_HEIGHT, X11_MAX_HEIGHT)
                 .map_or(defaults.x11_height, |value| value as u8),
+            show_on_pointer_monitor: data
+                .boolean(GROUP, "show-on-pointer-monitor")
+                .unwrap_or(defaults.show_on_pointer_monitor),
             wayland_height: integer("wayland-height", WAYLAND_MIN_HEIGHT, WAYLAND_MAX_HEIGHT)
                 .unwrap_or(defaults.wayland_height),
             use_vte_titles: data
@@ -119,6 +124,11 @@ impl Preferences {
         }
         data.set_integer(GROUP, "transparency", i32::from(self.transparency));
         data.set_integer(GROUP, "x11-height", i32::from(self.x11_height));
+        data.set_boolean(
+            GROUP,
+            "show-on-pointer-monitor",
+            self.show_on_pointer_monitor,
+        );
         data.set_integer(GROUP, "wayland-height", self.wayland_height);
         data.set_boolean(GROUP, "use-vte-titles", self.use_vte_titles);
         data.set_string(GROUP, "tab-title-format", self.tab_title_format.key());
@@ -164,6 +174,7 @@ mod tests {
         assert_eq!(preferences.background, None);
         assert_eq!(preferences.transparency, 0);
         assert_eq!(preferences.x11_height, 50);
+        assert!(!preferences.show_on_pointer_monitor);
         assert_eq!(preferences.wayland_height, 420);
         assert!(!preferences.use_vte_titles);
         assert_eq!(preferences.tab_title_format, TabTitleFormat::Full);
@@ -175,7 +186,7 @@ mod tests {
         let path = dir.0.join("settings.ini");
         fs::write(
             &path,
-            "[Terminal]\nfont=Monospace 0\nforeground=bogus\nbackground=#112233\ntransparency=101\nx11-height=65\nwayland-height=-30\nuse-vte-titles=bogus\ntab-title-format=last-segment\n",
+            "[Terminal]\nfont=Monospace 0\nforeground=bogus\nbackground=#112233\ntransparency=101\nx11-height=65\nwayland-height=-30\nuse-vte-titles=bogus\ntab-title-format=last-segment\nshow-on-pointer-monitor=bogus\n",
         )
         .unwrap();
         let preferences = Preferences::load_from(&path);
@@ -187,6 +198,7 @@ mod tests {
         );
         assert_eq!(preferences.transparency, 0);
         assert_eq!(preferences.x11_height, 65);
+        assert!(!preferences.show_on_pointer_monitor);
         assert_eq!(preferences.wayland_height, 420);
         assert!(!preferences.use_vte_titles);
         assert_eq!(preferences.tab_title_format, TabTitleFormat::LastSegment);
@@ -221,6 +233,7 @@ mod tests {
             background: Some(gdk::RGBA::parse("#123456").unwrap()),
             transparency: 29,
             x11_height: 75,
+            show_on_pointer_monitor: true,
             wayland_height: 500,
             use_vte_titles: true,
             tab_title_format: TabTitleFormat::Abbreviated,
@@ -232,6 +245,7 @@ mod tests {
         assert_eq!(restored.background, expected.background);
         assert_eq!(restored.transparency, expected.transparency);
         assert_eq!(restored.x11_height, expected.x11_height);
+        assert!(restored.show_on_pointer_monitor);
         assert_eq!(restored.wayland_height, expected.wayland_height);
         assert!(restored.use_vte_titles);
         assert_eq!(restored.tab_title_format, expected.tab_title_format);
@@ -243,6 +257,7 @@ mod tests {
         .unwrap();
         let disabled = Preferences::load_from(&path);
         assert!(!disabled.use_vte_titles);
+        assert!(disabled.show_on_pointer_monitor);
         assert_eq!(disabled.tab_title_format, expected.tab_title_format);
     }
 
