@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::env;
+use std::fs;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -9,6 +10,7 @@ use vte4::prelude::*;
 use crate::{
     preferences::Preferences,
     settings_panel::{PreferenceChange, SettingsPanel},
+    tab_titles::format_title,
     x11,
 };
 
@@ -27,6 +29,43 @@ const WINDOW_CSS: &str = "
 struct Tab {
     terminal: vte4::Terminal,
     spawn_cancel: gio::Cancellable,
+    title_label: gtk::Label,
+    default_title: String,
+    manual_title: RefCell<Option<String>>,
+    shell_pid: Cell<Option<glib::Pid>>,
+}
+
+impl Tab {
+    fn refresh_title(&self, preferences: &Preferences) {
+        let manual_title = self.manual_title.borrow();
+        let title = if let Some(title) = manual_title.as_ref() {
+            title.clone()
+        } else if preferences.use_vte_titles {
+            let directory = self
+                .terminal
+                .current_directory_uri()
+                .and_then(|uri| glib::filename_from_uri(&uri).ok())
+                .map(|(path, _)| path)
+                .or_else(|| {
+                    let pid = self.shell_pid.get()?;
+                    fs::read_link(format!("/proc/{}/cwd", pid.0)).ok()
+                });
+            let title = self.terminal.window_title();
+            format_title(
+                preferences.tab_title_format,
+                title.as_deref(),
+                directory.as_deref(),
+                &glib::home_dir(),
+                &self.default_title,
+            )
+        } else {
+            self.default_title.clone()
+        };
+        if self.title_label.label() != title.as_str() {
+            self.title_label.set_label(&title);
+        }
+        self.title_label.set_tooltip_text(Some(&title));
+    }
 }
 
 pub(crate) struct TerminalWindow {
@@ -190,6 +229,7 @@ impl TerminalWindow {
 
         // Present during command dispatch so GTK can use the startup context.
         self.window.present();
+        self.refresh_tab_titles(&self.preferences.borrow());
         self.focus_active_terminal();
         if self.is_x11 {
             x11::place_at_top(
@@ -204,13 +244,17 @@ impl TerminalWindow {
         self.apply_appearance(&terminal, &self.preferences.borrow());
         let title = format!("Terminal {}", self.next_tab_number.get());
         self.next_tab_number.set(self.next_tab_number.get() + 1);
-        let label = self.tab_label(&title, &terminal);
+        let (row, title_label) = self.tab_label(&title, &terminal);
         let spawn_cancel = gio::Cancellable::new();
         self.tabs.borrow_mut().push(Tab {
             terminal: terminal.clone(),
             spawn_cancel: spawn_cancel.clone(),
+            title_label,
+            default_title: title,
+            manual_title: RefCell::new(None),
+            shell_pid: Cell::new(None),
         });
-        let index = self.notebook.append_page(&terminal, Some(&label));
+        let index = self.notebook.append_page(&terminal, Some(&row));
         self.notebook.set_tab_reorderable(&terminal, true);
         self.notebook.set_current_page(Some(index));
         self.focus_active_terminal();
@@ -221,11 +265,23 @@ impl TerminalWindow {
                 window.close_tab(terminal);
             }
         });
+        let weak = Rc::downgrade(self);
+        let update_title = move |terminal: &vte4::Terminal| {
+            if let Some(window) = weak.upgrade() {
+                let preferences = window.preferences.borrow();
+                if preferences.use_vte_titles {
+                    window.with_tab(terminal, |tab| tab.refresh_title(&preferences));
+                }
+            }
+        };
+        terminal.connect_window_title_notify(update_title.clone());
+        terminal.connect_current_directory_uri_notify(update_title);
         let shell = env::var("SHELL")
             .ok()
             .filter(|shell| !shell.is_empty())
             .unwrap_or_else(|| "/bin/sh".into());
         let weak_terminal = terminal.downgrade();
+        let weak = Rc::downgrade(self);
         terminal.spawn_async(
             vte4::PtyFlags::DEFAULT,
             None,
@@ -236,11 +292,22 @@ impl TerminalWindow {
             -1,
             Some(&spawn_cancel),
             move |result| {
-                if let Err(error) = result
-                    && !error.matches(gio::IOErrorEnum::Cancelled)
-                    && let Some(terminal) = weak_terminal.upgrade()
-                {
-                    terminal.feed(format!("Could not start shell: {error}\r\n").as_bytes());
+                let Some(terminal) = weak_terminal.upgrade() else {
+                    return;
+                };
+                match result {
+                    Ok(pid) => {
+                        if let Some(window) = weak.upgrade() {
+                            window.with_tab(&terminal, |tab| {
+                                tab.shell_pid.set(Some(pid));
+                                tab.refresh_title(&window.preferences.borrow());
+                            });
+                        }
+                    }
+                    Err(error) if !error.matches(gio::IOErrorEnum::Cancelled) => {
+                        terminal.feed(format!("Could not start shell: {error}\r\n").as_bytes());
+                    }
+                    Err(_) => {}
                 }
             },
         );
@@ -263,6 +330,10 @@ impl TerminalWindow {
             change,
             PreferenceChange::X11Height(_) | PreferenceChange::WaylandHeight(_)
         );
+        let rename = matches!(
+            change,
+            PreferenceChange::UseVteTitles(_) | PreferenceChange::TabTitleFormat(_)
+        );
         let preferences = {
             let mut preferences = self.preferences.borrow_mut();
             match change {
@@ -272,6 +343,8 @@ impl TerminalWindow {
                 PreferenceChange::Transparency(value) => preferences.transparency = value,
                 PreferenceChange::X11Height(value) => preferences.x11_height = value,
                 PreferenceChange::WaylandHeight(value) => preferences.wayland_height = value,
+                PreferenceChange::UseVteTitles(value) => preferences.use_vte_titles = value,
+                PreferenceChange::TabTitleFormat(value) => preferences.tab_title_format = value,
             }
             preferences.clone()
         };
@@ -282,6 +355,8 @@ impl TerminalWindow {
                 self.window
                     .set_default_size(self.window.width(), preferences.wayland_height);
             }
+        } else if rename {
+            self.refresh_tab_titles(&preferences);
         } else {
             for tab in self.tabs.borrow().iter() {
                 self.apply_appearance(&tab.terminal, &preferences);
@@ -294,14 +369,35 @@ impl TerminalWindow {
         self.panel.show_save_error(error.as_deref());
     }
 
-    fn tab_label(self: &Rc<Self>, title: &str, terminal: &vte4::Terminal) -> gtk::Box {
+    fn refresh_tab_titles(&self, preferences: &Preferences) {
+        for tab in self.tabs.borrow().iter() {
+            tab.refresh_title(preferences);
+        }
+    }
+
+    fn with_tab(&self, terminal: &vte4::Terminal, callback: impl FnOnce(&Tab)) {
+        if let Some(tab) = self
+            .tabs
+            .borrow()
+            .iter()
+            .find(|tab| &tab.terminal == terminal)
+        {
+            callback(tab);
+        }
+    }
+
+    fn tab_label(
+        self: &Rc<Self>,
+        title: &str,
+        terminal: &vte4::Terminal,
+    ) -> (gtk::Box, gtk::Label) {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let label = gtk::Label::builder()
             .label(title)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .width_chars(10)
             .max_width_chars(24)
-            .tooltip_text("Double-click to rename tab")
+            .tooltip_text(title)
             .build();
         let close = gtk::Button::builder()
             .label("×")
@@ -323,16 +419,34 @@ impl TerminalWindow {
 
         let rename = gtk::GestureClick::new();
         rename.set_button(0);
-        let weak_label = label.downgrade();
+        let weak = Rc::downgrade(self);
+        let weak_terminal = terminal.downgrade();
         rename.connect_released(move |gesture, count, _, _| {
             if (gesture.current_button() == 3 || (gesture.current_button() == 1 && count == 2))
-                && let Some(label) = weak_label.upgrade()
+                && let (Some(window), Some(terminal)) = (weak.upgrade(), weak_terminal.upgrade())
             {
-                rename_tab(&label);
+                window.with_tab(&terminal, |tab| {
+                    let weak = Rc::downgrade(&window);
+                    let weak_terminal = terminal.downgrade();
+                    rename_tab(
+                        &tab.title_label,
+                        tab.manual_title.borrow().is_some(),
+                        move |name| {
+                            if let (Some(window), Some(terminal)) =
+                                (weak.upgrade(), weak_terminal.upgrade())
+                            {
+                                window.with_tab(&terminal, |tab| {
+                                    tab.manual_title.replace(name);
+                                    tab.refresh_title(&window.preferences.borrow());
+                                });
+                            }
+                        },
+                    );
+                });
             }
         });
         row.add_controller(rename);
-        row
+        (row, label)
     }
 
     fn active_terminal(&self) -> Option<vte4::Terminal> {
@@ -379,23 +493,37 @@ impl TerminalWindow {
     }
 }
 
-fn rename_tab(label: &gtk::Label) {
+fn rename_tab(
+    label: &gtk::Label,
+    has_manual_title: bool,
+    update: impl Fn(Option<String>) + Clone + 'static,
+) {
     let popover = gtk::Popover::new();
     let entry = gtk::Entry::builder()
         .text(label.label())
         .placeholder_text("Tab name")
         .build();
-    popover.set_child(Some(&entry));
+    let actions = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let reset = gtk::Button::with_label("Reset to Automatic Name");
+    reset.set_sensitive(has_manual_title);
+    actions.append(&entry);
+    actions.append(&reset);
+    popover.set_child(Some(&actions));
     popover.set_parent(label);
-    let weak_label = label.downgrade();
     let weak_popover = popover.downgrade();
+    let rename = update.clone();
     entry.connect_activate(move |entry| {
         let text = entry.text();
-        if !text.trim().is_empty()
-            && let Some(label) = weak_label.upgrade()
-        {
-            label.set_label(text.trim());
+        if !text.trim().is_empty() {
+            rename(Some(text.trim().to_owned()));
         }
+        if let Some(popover) = weak_popover.upgrade() {
+            popover.popdown();
+        }
+    });
+    let weak_popover = popover.downgrade();
+    reset.connect_clicked(move |_| {
+        update(None);
         if let Some(popover) = weak_popover.upgrade() {
             popover.popdown();
         }

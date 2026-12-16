@@ -6,6 +6,8 @@ use std::{
 
 use gtk::{gdk, gio, glib, pango, prelude::*};
 
+use crate::tab_titles::TabTitleFormat;
+
 const GROUP: &str = "Terminal";
 pub(crate) const X11_MIN_HEIGHT: i32 = 10;
 pub(crate) const X11_MAX_HEIGHT: i32 = 100;
@@ -20,6 +22,8 @@ pub(crate) struct Preferences {
     pub(crate) transparency: u8,
     pub(crate) x11_height: u8,
     pub(crate) wayland_height: i32,
+    pub(crate) use_vte_titles: bool,
+    pub(crate) tab_title_format: TabTitleFormat,
 }
 
 impl Default for Preferences {
@@ -31,6 +35,8 @@ impl Default for Preferences {
             transparency: 0,
             x11_height: 50,
             wayland_height: 420,
+            use_vte_titles: false,
+            tab_title_format: TabTitleFormat::Full,
         }
     }
 }
@@ -84,6 +90,14 @@ impl Preferences {
                 .map_or(defaults.x11_height, |value| value as u8),
             wayland_height: integer("wayland-height", WAYLAND_MIN_HEIGHT, WAYLAND_MAX_HEIGHT)
                 .unwrap_or(defaults.wayland_height),
+            use_vte_titles: data
+                .boolean(GROUP, "use-vte-titles")
+                .unwrap_or(defaults.use_vte_titles),
+            tab_title_format: data
+                .string(GROUP, "tab-title-format")
+                .ok()
+                .and_then(|value| TabTitleFormat::from_key(&value))
+                .unwrap_or(defaults.tab_title_format),
         }
     }
 
@@ -106,6 +120,8 @@ impl Preferences {
         data.set_integer(GROUP, "transparency", i32::from(self.transparency));
         data.set_integer(GROUP, "x11-height", i32::from(self.x11_height));
         data.set_integer(GROUP, "wayland-height", self.wayland_height);
+        data.set_boolean(GROUP, "use-vte-titles", self.use_vte_titles);
+        data.set_string(GROUP, "tab-title-format", self.tab_title_format.key());
         gio::File::for_path(path).replace_contents(
             data.to_data().as_bytes(),
             None,
@@ -149,6 +165,8 @@ mod tests {
         assert_eq!(preferences.transparency, 0);
         assert_eq!(preferences.x11_height, 50);
         assert_eq!(preferences.wayland_height, 420);
+        assert!(!preferences.use_vte_titles);
+        assert_eq!(preferences.tab_title_format, TabTitleFormat::Full);
     }
 
     #[test]
@@ -157,7 +175,7 @@ mod tests {
         let path = dir.0.join("settings.ini");
         fs::write(
             &path,
-            "[Terminal]\nfont=Monospace 0\nforeground=bogus\nbackground=#112233\ntransparency=101\nx11-height=65\nwayland-height=-30\n",
+            "[Terminal]\nfont=Monospace 0\nforeground=bogus\nbackground=#112233\ntransparency=101\nx11-height=65\nwayland-height=-30\nuse-vte-titles=bogus\ntab-title-format=last-segment\n",
         )
         .unwrap();
         let preferences = Preferences::load_from(&path);
@@ -170,10 +188,12 @@ mod tests {
         assert_eq!(preferences.transparency, 0);
         assert_eq!(preferences.x11_height, 65);
         assert_eq!(preferences.wayland_height, 420);
+        assert!(!preferences.use_vte_titles);
+        assert_eq!(preferences.tab_title_format, TabTitleFormat::LastSegment);
 
         fs::write(
             &path,
-            "[Terminal]\nfont=Monospace 13\nbackground=broken\ntransparency=40\nx11-height=300\nwayland-height=600\n",
+            "[Terminal]\nfont=Monospace 13\nbackground=broken\ntransparency=40\nx11-height=300\nwayland-height=600\nuse-vte-titles=true\ntab-title-format=bogus\n",
         )
         .unwrap();
         let preferences = Preferences::load_from(&path);
@@ -186,6 +206,8 @@ mod tests {
         assert_eq!(preferences.transparency, 40);
         assert_eq!(preferences.x11_height, 50);
         assert_eq!(preferences.wayland_height, 600);
+        assert!(preferences.use_vte_titles);
+        assert_eq!(preferences.tab_title_format, TabTitleFormat::Full);
     }
 
     #[test]
@@ -200,6 +222,8 @@ mod tests {
             transparency: 29,
             x11_height: 75,
             wayland_height: 500,
+            use_vte_titles: true,
+            tab_title_format: TabTitleFormat::Abbreviated,
         };
         expected.save_to(&path).unwrap();
         let restored = Preferences::load_from(&path);
@@ -209,6 +233,17 @@ mod tests {
         assert_eq!(restored.transparency, expected.transparency);
         assert_eq!(restored.x11_height, expected.x11_height);
         assert_eq!(restored.wayland_height, expected.wayland_height);
+        assert!(restored.use_vte_titles);
+        assert_eq!(restored.tab_title_format, expected.tab_title_format);
+        Preferences {
+            use_vte_titles: false,
+            ..restored
+        }
+        .save_to(&path)
+        .unwrap();
+        let disabled = Preferences::load_from(&path);
+        assert!(!disabled.use_vte_titles);
+        assert_eq!(disabled.tab_title_format, expected.tab_title_format);
     }
 
     #[test]
