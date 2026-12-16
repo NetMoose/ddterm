@@ -11,8 +11,35 @@ use crate::tab_titles::TabTitleFormat;
 const GROUP: &str = "Terminal";
 pub(crate) const X11_MIN_HEIGHT: i32 = 10;
 pub(crate) const X11_MAX_HEIGHT: i32 = 100;
+pub(crate) const X11_MIN_WIDTH: i32 = 10;
+pub(crate) const X11_MAX_WIDTH: i32 = 100;
 pub(crate) const WAYLAND_MIN_HEIGHT: i32 = 120;
 pub(crate) const WAYLAND_MAX_HEIGHT: i32 = 4096;
+pub(crate) const MIN_SCROLLBACK_LINES: i32 = -1;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WindowEdge {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl WindowEdge {
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "top" => Some(Self::Top),
+            "bottom" => Some(Self::Bottom),
+            _ => None,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Preferences {
@@ -21,10 +48,19 @@ pub(crate) struct Preferences {
     pub(crate) background: Option<gdk::RGBA>,
     pub(crate) transparency: u8,
     pub(crate) x11_height: u8,
+    pub(crate) x11_width: u8,
+    pub(crate) x11_edge: WindowEdge,
     pub(crate) show_on_pointer_monitor: bool,
     pub(crate) wayland_height: i32,
     pub(crate) use_vte_titles: bool,
     pub(crate) tab_title_format: TabTitleFormat,
+    pub(crate) inherit_working_directory: bool,
+    pub(crate) highlight_tab_activity: bool,
+    pub(crate) hide_on_focus_loss: bool,
+    pub(crate) confirm_close_busy_tab: bool,
+    // Absent values keep the defaults supplied by the running VTE version.
+    pub(crate) scrollback_lines: Option<i32>,
+    pub(crate) scroll_on_output: Option<bool>,
 }
 
 impl Default for Preferences {
@@ -35,10 +71,18 @@ impl Default for Preferences {
             background: None,
             transparency: 0,
             x11_height: 50,
+            x11_width: X11_MAX_WIDTH as u8,
+            x11_edge: WindowEdge::default(),
             show_on_pointer_monitor: false,
             wayland_height: 420,
             use_vte_titles: false,
             tab_title_format: TabTitleFormat::Full,
+            inherit_working_directory: false,
+            highlight_tab_activity: false,
+            hide_on_focus_loss: false,
+            confirm_close_busy_tab: false,
+            scrollback_lines: None,
+            scroll_on_output: None,
         }
     }
 }
@@ -90,6 +134,13 @@ impl Preferences {
                 .map_or(defaults.transparency, |value| value as u8),
             x11_height: integer("x11-height", X11_MIN_HEIGHT, X11_MAX_HEIGHT)
                 .map_or(defaults.x11_height, |value| value as u8),
+            x11_width: integer("x11-width", X11_MIN_WIDTH, X11_MAX_WIDTH)
+                .map_or(defaults.x11_width, |value| value as u8),
+            x11_edge: data
+                .string(GROUP, "x11-edge")
+                .ok()
+                .and_then(|value| WindowEdge::from_key(&value))
+                .unwrap_or_default(),
             show_on_pointer_monitor: data
                 .boolean(GROUP, "show-on-pointer-monitor")
                 .unwrap_or(defaults.show_on_pointer_monitor),
@@ -103,6 +154,20 @@ impl Preferences {
                 .ok()
                 .and_then(|value| TabTitleFormat::from_key(&value))
                 .unwrap_or(defaults.tab_title_format),
+            inherit_working_directory: data
+                .boolean(GROUP, "inherit-working-directory")
+                .unwrap_or(defaults.inherit_working_directory),
+            highlight_tab_activity: data
+                .boolean(GROUP, "highlight-tab-activity")
+                .unwrap_or(defaults.highlight_tab_activity),
+            hide_on_focus_loss: data
+                .boolean(GROUP, "hide-on-focus-loss")
+                .unwrap_or(defaults.hide_on_focus_loss),
+            confirm_close_busy_tab: data
+                .boolean(GROUP, "confirm-close-busy-tab")
+                .unwrap_or(defaults.confirm_close_busy_tab),
+            scrollback_lines: integer("scrollback-lines", MIN_SCROLLBACK_LINES, i32::MAX),
+            scroll_on_output: data.boolean(GROUP, "scroll-on-output").ok(),
         }
     }
 
@@ -124,6 +189,8 @@ impl Preferences {
         }
         data.set_integer(GROUP, "transparency", i32::from(self.transparency));
         data.set_integer(GROUP, "x11-height", i32::from(self.x11_height));
+        data.set_integer(GROUP, "x11-width", i32::from(self.x11_width));
+        data.set_string(GROUP, "x11-edge", self.x11_edge.key());
         data.set_boolean(
             GROUP,
             "show-on-pointer-monitor",
@@ -132,6 +199,20 @@ impl Preferences {
         data.set_integer(GROUP, "wayland-height", self.wayland_height);
         data.set_boolean(GROUP, "use-vte-titles", self.use_vte_titles);
         data.set_string(GROUP, "tab-title-format", self.tab_title_format.key());
+        data.set_boolean(
+            GROUP,
+            "inherit-working-directory",
+            self.inherit_working_directory,
+        );
+        data.set_boolean(GROUP, "highlight-tab-activity", self.highlight_tab_activity);
+        data.set_boolean(GROUP, "hide-on-focus-loss", self.hide_on_focus_loss);
+        data.set_boolean(GROUP, "confirm-close-busy-tab", self.confirm_close_busy_tab);
+        if let Some(lines) = self.scrollback_lines {
+            data.set_integer(GROUP, "scrollback-lines", lines);
+        }
+        if let Some(scroll) = self.scroll_on_output {
+            data.set_boolean(GROUP, "scroll-on-output", scroll);
+        }
         gio::File::for_path(path).replace_contents(
             data.to_data().as_bytes(),
             None,
@@ -174,10 +255,18 @@ mod tests {
         assert_eq!(preferences.background, None);
         assert_eq!(preferences.transparency, 0);
         assert_eq!(preferences.x11_height, 50);
+        assert_eq!(preferences.x11_width, 100);
+        assert_eq!(preferences.x11_edge, WindowEdge::Top);
         assert!(!preferences.show_on_pointer_monitor);
         assert_eq!(preferences.wayland_height, 420);
         assert!(!preferences.use_vte_titles);
         assert_eq!(preferences.tab_title_format, TabTitleFormat::Full);
+        assert!(!preferences.inherit_working_directory);
+        assert!(!preferences.highlight_tab_activity);
+        assert!(!preferences.hide_on_focus_loss);
+        assert!(!preferences.confirm_close_busy_tab);
+        assert_eq!(preferences.scrollback_lines, None);
+        assert_eq!(preferences.scroll_on_output, None);
     }
 
     #[test]
@@ -186,7 +275,14 @@ mod tests {
         let path = dir.0.join("settings.ini");
         fs::write(
             &path,
-            "[Terminal]\nfont=Monospace 0\nforeground=bogus\nbackground=#112233\ntransparency=101\nx11-height=65\nwayland-height=-30\nuse-vte-titles=bogus\ntab-title-format=last-segment\nshow-on-pointer-monitor=bogus\n",
+            concat!(
+                "[Terminal]\nfont=Monospace 0\nforeground=bogus\nbackground=#112233\n",
+                "transparency=101\nx11-height=65\nwayland-height=-30\n",
+                "use-vte-titles=bogus\ntab-title-format=last-segment\nshow-on-pointer-monitor=bogus\n",
+                "x11-width=9\nx11-edge=middle\ninherit-working-directory=bogus\n",
+                "highlight-tab-activity=bogus\nhide-on-focus-loss=bogus\n",
+                "confirm-close-busy-tab=bogus\nscrollback-lines=-2\nscroll-on-output=bogus\n",
+            ),
         )
         .unwrap();
         let preferences = Preferences::load_from(&path);
@@ -198,10 +294,18 @@ mod tests {
         );
         assert_eq!(preferences.transparency, 0);
         assert_eq!(preferences.x11_height, 65);
+        assert_eq!(preferences.x11_width, 100);
+        assert_eq!(preferences.x11_edge, WindowEdge::Top);
         assert!(!preferences.show_on_pointer_monitor);
         assert_eq!(preferences.wayland_height, 420);
         assert!(!preferences.use_vte_titles);
         assert_eq!(preferences.tab_title_format, TabTitleFormat::LastSegment);
+        assert!(!preferences.inherit_working_directory);
+        assert!(!preferences.highlight_tab_activity);
+        assert!(!preferences.hide_on_focus_loss);
+        assert!(!preferences.confirm_close_busy_tab);
+        assert_eq!(preferences.scrollback_lines, None);
+        assert_eq!(preferences.scroll_on_output, None);
 
         fs::write(
             &path,
@@ -220,6 +324,8 @@ mod tests {
         assert_eq!(preferences.wayland_height, 600);
         assert!(preferences.use_vte_titles);
         assert_eq!(preferences.tab_title_format, TabTitleFormat::Full);
+        assert_eq!(preferences.scrollback_lines, None);
+        assert_eq!(preferences.scroll_on_output, None);
     }
 
     #[test]
@@ -227,16 +333,27 @@ mod tests {
         let dir = TempDir::new();
         let path = dir.0.join("ddterm/settings.ini");
         Preferences::default().save_to(&path).unwrap();
+        let defaults = fs::read_to_string(&path).unwrap();
+        assert!(!defaults.contains("scrollback-lines"));
+        assert!(!defaults.contains("scroll-on-output"));
         let expected = Preferences {
             font: Some(pango::FontDescription::from_string("Monospace Bold 15")),
             foreground: Some(gdk::RGBA::parse("#acbdce").unwrap()),
             background: Some(gdk::RGBA::parse("#123456").unwrap()),
             transparency: 29,
             x11_height: 75,
+            x11_width: 68,
+            x11_edge: WindowEdge::Bottom,
             show_on_pointer_monitor: true,
             wayland_height: 500,
             use_vte_titles: true,
             tab_title_format: TabTitleFormat::Abbreviated,
+            inherit_working_directory: true,
+            highlight_tab_activity: true,
+            hide_on_focus_loss: true,
+            confirm_close_busy_tab: true,
+            scrollback_lines: Some(2000),
+            scroll_on_output: Some(false),
         };
         expected.save_to(&path).unwrap();
         let restored = Preferences::load_from(&path);
@@ -245,10 +362,18 @@ mod tests {
         assert_eq!(restored.background, expected.background);
         assert_eq!(restored.transparency, expected.transparency);
         assert_eq!(restored.x11_height, expected.x11_height);
+        assert_eq!(restored.x11_width, expected.x11_width);
+        assert_eq!(restored.x11_edge, expected.x11_edge);
         assert!(restored.show_on_pointer_monitor);
         assert_eq!(restored.wayland_height, expected.wayland_height);
         assert!(restored.use_vte_titles);
         assert_eq!(restored.tab_title_format, expected.tab_title_format);
+        assert!(restored.inherit_working_directory);
+        assert!(restored.highlight_tab_activity);
+        assert!(restored.hide_on_focus_loss);
+        assert!(restored.confirm_close_busy_tab);
+        assert_eq!(restored.scrollback_lines, expected.scrollback_lines);
+        assert_eq!(restored.scroll_on_output, expected.scroll_on_output);
         Preferences {
             use_vte_titles: false,
             ..restored
@@ -259,6 +384,8 @@ mod tests {
         assert!(!disabled.use_vte_titles);
         assert!(disabled.show_on_pointer_monitor);
         assert_eq!(disabled.tab_title_format, expected.tab_title_format);
+        assert_eq!(disabled.x11_width, expected.x11_width);
+        assert_eq!(disabled.x11_edge, expected.x11_edge);
     }
 
     #[test]
