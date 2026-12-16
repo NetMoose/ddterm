@@ -232,10 +232,13 @@ impl TerminalWindow {
         self.refresh_tab_titles(&self.preferences.borrow());
         self.focus_active_terminal();
         if self.is_x11 {
-            x11::place_at_top(
-                self.window.upcast_ref(),
-                self.preferences.borrow().x11_height,
-            );
+            let preferences = self.preferences.borrow();
+            let target = if preferences.show_on_pointer_monitor {
+                x11::MonitorTarget::Pointer
+            } else {
+                x11::MonitorTarget::Primary
+            };
+            x11::place_at_top(self.window.upcast_ref(), preferences.x11_height, target);
         }
     }
 
@@ -334,6 +337,13 @@ impl TerminalWindow {
             change,
             PreferenceChange::UseVteTitles(_) | PreferenceChange::TabTitleFormat(_)
         );
+        let appearance = matches!(
+            change,
+            PreferenceChange::Font(_)
+                | PreferenceChange::Foreground(_)
+                | PreferenceChange::Background(_)
+                | PreferenceChange::Transparency(_)
+        );
         let preferences = {
             let mut preferences = self.preferences.borrow_mut();
             match change {
@@ -342,6 +352,9 @@ impl TerminalWindow {
                 PreferenceChange::Background(color) => preferences.background = Some(color),
                 PreferenceChange::Transparency(value) => preferences.transparency = value,
                 PreferenceChange::X11Height(value) => preferences.x11_height = value,
+                PreferenceChange::ShowOnPointerMonitor(value) => {
+                    preferences.show_on_pointer_monitor = value
+                }
                 PreferenceChange::WaylandHeight(value) => preferences.wayland_height = value,
                 PreferenceChange::UseVteTitles(value) => preferences.use_vte_titles = value,
                 PreferenceChange::TabTitleFormat(value) => preferences.tab_title_format = value,
@@ -350,14 +363,18 @@ impl TerminalWindow {
         };
         if resize {
             if self.is_x11 {
-                x11::place_at_top(self.window.upcast_ref(), preferences.x11_height);
+                x11::place_at_top(
+                    self.window.upcast_ref(),
+                    preferences.x11_height,
+                    x11::MonitorTarget::Current,
+                );
             } else {
                 self.window
                     .set_default_size(self.window.width(), preferences.wayland_height);
             }
         } else if rename {
             self.refresh_tab_titles(&preferences);
-        } else {
+        } else if appearance {
             for tab in self.tabs.borrow().iter() {
                 self.apply_appearance(&tab.terminal, &preferences);
             }

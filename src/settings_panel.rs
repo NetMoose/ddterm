@@ -13,6 +13,7 @@ pub(crate) enum PreferenceChange {
     Background(gdk::RGBA),
     Transparency(u8),
     X11Height(u8),
+    ShowOnPointerMonitor(bool),
     WaylandHeight(i32),
     UseVteTitles(bool),
     TabTitleFormat(TabTitleFormat),
@@ -137,6 +138,16 @@ impl SettingsPanel {
             }
         });
         append_setting(&items, "Window height", &height, Some(unit));
+
+        if is_x11 {
+            let follow_pointer = gtk::CheckButton::with_label("Show on monitor under pointer");
+            follow_pointer.set_active(preferences.show_on_pointer_monitor);
+            follow_pointer.connect_toggled({
+                let on_change = on_change.clone();
+                move |button| on_change(PreferenceChange::ShowOnPointerMonitor(button.is_active()))
+            });
+            items.append(&follow_pointer);
+        }
 
         let use_titles = gtk::CheckButton::with_label("Use VTE titles");
         use_titles.set_active(preferences.use_vte_titles);
