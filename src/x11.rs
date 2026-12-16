@@ -3,19 +3,27 @@ use x11rb::connection::Connection;
 use x11rb::protocol::randr;
 use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, Gravity};
 
-pub(crate) fn place_at_top(window: &gtk::Window) {
+pub(crate) fn place_at_top(window: &gtk::Window, height_percent: u8) {
     let Some(surface) = window.surface().and_downcast::<gdk_x11::X11Surface>() else {
         return;
     };
     let display = surface.display();
     // Submit GTK's map request before using the XID on our separate connection.
     display.sync();
-    if let Err(error) = move_to_work_area(display.name().as_str(), surface.xid() as u32) {
+    if let Err(error) = move_to_work_area(
+        display.name().as_str(),
+        surface.xid() as u32,
+        height_percent,
+    ) {
         eprintln!("ddterm: could not place X11 window: {error}");
     }
 }
 
-fn move_to_work_area(display: &str, window: u32) -> Result<(), Box<dyn std::error::Error>> {
+fn move_to_work_area(
+    display: &str,
+    window: u32,
+    height_percent: u8,
+) -> Result<(), Box<dyn std::error::Error>> {
     let (connection, screen_number) = x11rb::connect(Some(display))?;
     let screen = &connection.setup().roots[screen_number];
     let root = screen.root;
@@ -96,7 +104,7 @@ fn move_to_work_area(display: &str, window: u32) -> Result<(), Box<dyn std::erro
             x as u32,
             y as u32,
             width as u32,
-            (height / 2).max(1) as u32,
+            (height * i32::from(height_percent) / 100).max(1) as u32,
         ],
     );
     connection
