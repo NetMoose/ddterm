@@ -18,9 +18,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libgtk-4-dev libvte-2.91-gtk4-dev libx11-dev
       - name: Build and package
-        run: sh scripts/package-linux.sh ddterm-linux-amd64.tar.gz
+        id: package
+        run: |
+          archive=$(sh scripts/package-linux.sh)
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: ddterm-linux-amd64
-          path: ddterm-linux-amd64.tar.gz
+          path: ${{ steps.package.outputs.archive }}
           if-no-files-found: error

@@ -18,6 +18,7 @@ use crate::{
 };
 
 const WINDOW_CSS: &str = "
+    .ddterm-version { font-size: smaller; }
     window.ddterm-window, notebook.ddterm-tabs, notebook.ddterm-tabs > stack,
     notebook.ddterm-tabs vte-terminal {
         background-color: transparent;
