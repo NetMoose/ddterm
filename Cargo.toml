@@ -1,10 +1,10 @@
 [package]
 name = "ddterm"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
-gtk = { package = "gtk4", version = "0.10" }
+gtk = { package = "gtk4", version = "0.10", features = ["v4_10"] }
 gdk-x11 = { package = "gdk4-x11", version = "0.10" }
 vte4 = "0.9"
 x11rb = { version = "0.13", features = ["randr"] }

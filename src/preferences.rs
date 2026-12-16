@@ -1,0 +1,225 @@
+use std::{
+    error::Error,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use gtk::{gdk, gio, glib, pango, prelude::*};
+
+const GROUP: &str = "Terminal";
+pub(crate) const X11_MIN_HEIGHT: i32 = 10;
+pub(crate) const X11_MAX_HEIGHT: i32 = 100;
+pub(crate) const WAYLAND_MIN_HEIGHT: i32 = 120;
+pub(crate) const WAYLAND_MAX_HEIGHT: i32 = 4096;
+
+#[derive(Clone, Debug)]
+pub(crate) struct Preferences {
+    pub(crate) font: Option<pango::FontDescription>,
+    pub(crate) foreground: Option<gdk::RGBA>,
+    pub(crate) background: Option<gdk::RGBA>,
+    pub(crate) transparency: u8,
+    pub(crate) x11_height: u8,
+    pub(crate) wayland_height: i32,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            font: None,
+            foreground: None,
+            background: None,
+            transparency: 0,
+            x11_height: 50,
+            wayland_height: 420,
+        }
+    }
+}
+
+impl Preferences {
+    pub(crate) fn load() -> Self {
+        Self::load_from(&settings_path())
+    }
+
+    pub(crate) fn save(&self) -> Result<(), Box<dyn Error>> {
+        self.save_to(&settings_path())
+    }
+
+    fn load_from(path: &Path) -> Self {
+        let defaults = Self::default();
+        let data = glib::KeyFile::new();
+        if data.load_from_file(path, glib::KeyFileFlags::NONE).is_err() {
+            return defaults;
+        }
+
+        let integer = |key, min, max| {
+            data.integer(GROUP, key)
+                .ok()
+                .filter(|value| (min..=max).contains(value))
+        };
+        let color = |key| {
+            data.string(GROUP, key)
+                .ok()
+                .and_then(|value| gdk::RGBA::parse(value.as_str()).ok())
+                // Opacity is configured separately from both colors.
+                .filter(|value| value.is_opaque())
+        };
+        let font = data
+            .string(GROUP, "font")
+            .ok()
+            .map(|value| pango::FontDescription::from_string(&value))
+            .filter(|font| {
+                font.size() > 0
+                    && font
+                        .family()
+                        .is_some_and(|family| !family.trim().is_empty())
+            });
+
+        Self {
+            font,
+            foreground: color("foreground"),
+            background: color("background"),
+            transparency: integer("transparency", 0, 100)
+                .map_or(defaults.transparency, |value| value as u8),
+            x11_height: integer("x11-height", X11_MIN_HEIGHT, X11_MAX_HEIGHT)
+                .map_or(defaults.x11_height, |value| value as u8),
+            wayland_height: integer("wayland-height", WAYLAND_MIN_HEIGHT, WAYLAND_MAX_HEIGHT)
+                .unwrap_or(defaults.wayland_height),
+        }
+    }
+
+    fn save_to(&self, path: &Path) -> Result<(), Box<dyn Error>> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let data = glib::KeyFile::new();
+        if let Some(font) = &self.font {
+            data.set_string(GROUP, "font", &font.to_string());
+        }
+        for (key, color) in [
+            ("foreground", self.foreground),
+            ("background", self.background),
+        ] {
+            if let Some(color) = color {
+                data.set_string(GROUP, key, &color.to_str());
+            }
+        }
+        data.set_integer(GROUP, "transparency", i32::from(self.transparency));
+        data.set_integer(GROUP, "x11-height", i32::from(self.x11_height));
+        data.set_integer(GROUP, "wayland-height", self.wayland_height);
+        gio::File::for_path(path).replace_contents(
+            data.to_data().as_bytes(),
+            None,
+            false,
+            gio::FileCreateFlags::PRIVATE | gio::FileCreateFlags::REPLACE_DESTINATION,
+            None::<&gio::Cancellable>,
+        )?;
+        Ok(())
+    }
+}
+
+fn settings_path() -> PathBuf {
+    glib::user_config_dir().join("ddterm/settings.ini")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            Self(glib::mkdtemp(std::env::temp_dir().join("ddterm-settings-XXXXXX")).unwrap())
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn missing_file_uses_defaults() {
+        let dir = TempDir::new();
+        let preferences = Preferences::load_from(&dir.0.join("settings.ini"));
+        assert_eq!(preferences.font, None);
+        assert_eq!(preferences.foreground, None);
+        assert_eq!(preferences.background, None);
+        assert_eq!(preferences.transparency, 0);
+        assert_eq!(preferences.x11_height, 50);
+        assert_eq!(preferences.wayland_height, 420);
+    }
+
+    #[test]
+    fn invalid_fields_leave_other_settings_intact() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.ini");
+        fs::write(
+            &path,
+            "[Terminal]\nfont=Monospace 0\nforeground=bogus\nbackground=#112233\ntransparency=101\nx11-height=65\nwayland-height=-30\n",
+        )
+        .unwrap();
+        let preferences = Preferences::load_from(&path);
+        assert_eq!(preferences.font, None);
+        assert_eq!(preferences.foreground, None);
+        assert_eq!(
+            preferences.background,
+            Some(gdk::RGBA::parse("#112233").unwrap())
+        );
+        assert_eq!(preferences.transparency, 0);
+        assert_eq!(preferences.x11_height, 65);
+        assert_eq!(preferences.wayland_height, 420);
+
+        fs::write(
+            &path,
+            "[Terminal]\nfont=Monospace 13\nbackground=broken\ntransparency=40\nx11-height=300\nwayland-height=600\n",
+        )
+        .unwrap();
+        let preferences = Preferences::load_from(&path);
+        assert_eq!(
+            preferences.font,
+            Some(pango::FontDescription::from_string("Monospace 13"))
+        );
+        assert_eq!(preferences.foreground, None);
+        assert_eq!(preferences.background, None);
+        assert_eq!(preferences.transparency, 40);
+        assert_eq!(preferences.x11_height, 50);
+        assert_eq!(preferences.wayland_height, 600);
+    }
+
+    #[test]
+    fn saves_and_replaces_preferences_for_both_backends() {
+        let dir = TempDir::new();
+        let path = dir.0.join("ddterm/settings.ini");
+        Preferences::default().save_to(&path).unwrap();
+        let expected = Preferences {
+            font: Some(pango::FontDescription::from_string("Monospace Bold 15")),
+            foreground: Some(gdk::RGBA::parse("#acbdce").unwrap()),
+            background: Some(gdk::RGBA::parse("#123456").unwrap()),
+            transparency: 29,
+            x11_height: 75,
+            wayland_height: 500,
+        };
+        expected.save_to(&path).unwrap();
+        let restored = Preferences::load_from(&path);
+        assert_eq!(restored.font, expected.font);
+        assert_eq!(restored.foreground, expected.foreground);
+        assert_eq!(restored.background, expected.background);
+        assert_eq!(restored.transparency, expected.transparency);
+        assert_eq!(restored.x11_height, expected.x11_height);
+        assert_eq!(restored.wayland_height, expected.wayland_height);
+    }
+
+    #[test]
+    fn failed_replacement_preserves_the_destination() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.ini");
+        fs::create_dir(&path).unwrap();
+        let existing = path.join("existing");
+        fs::write(&existing, "existing settings").unwrap();
+
+        assert!(Preferences::default().save_to(&path).is_err());
+        assert_eq!(fs::read_to_string(existing).unwrap(), "existing settings");
+    }
+}
