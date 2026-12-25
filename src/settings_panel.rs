@@ -340,13 +340,7 @@ impl SettingsPanel {
         scrollback.connect_value_changed(move |spin| {
             on_change(PreferenceChange::ScrollbackLines(spin.value_as_int()));
         });
-        append_setting(
-            &mut translations,
-            &items,
-            Msg::History,
-            &scrollback,
-            Some(Msg::PerTab),
-        );
+        append_setting(&mut translations, &items, Msg::History, &scrollback, None);
 
         Self {
             translations,

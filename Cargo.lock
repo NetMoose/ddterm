@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "ddterm"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",
