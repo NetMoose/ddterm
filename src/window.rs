@@ -1,3 +1,4 @@
+use crate::i18n::{Catalog, Msg};
 use std::cell::{Cell, RefCell};
 use std::env;
 use std::fs;
@@ -34,7 +35,8 @@ struct Tab {
     terminal: vte4::Terminal,
     spawn_cancel: gio::Cancellable,
     title_label: gtk::Label,
-    default_title: String,
+    number: u64,
+    close: gtk::Button,
     manual_title: RefCell<Option<String>>,
     shell_pid: Cell<Option<glib::Pid>>,
     activity_marker: gtk::Label,
@@ -43,7 +45,7 @@ struct Tab {
 }
 
 impl Tab {
-    fn refresh_title(&self, preferences: &Preferences) {
+    fn refresh_title(&self, preferences: &Preferences, c: &Catalog) {
         let manual_title = self.manual_title.borrow();
         let title = if let Some(title) = manual_title.as_ref() {
             title.clone()
@@ -63,10 +65,10 @@ impl Tab {
                 title.as_deref(),
                 directory.as_deref(),
                 &glib::home_dir(),
-                &self.default_title,
+                &c.title(self.number),
             )
         } else {
-            self.default_title.clone()
+            c.title(self.number)
         };
         if self.title_label.label() != title.as_str() {
             self.title_label.set_label(&title);
@@ -117,7 +119,17 @@ fn terminal_process_groups(stat: &str) -> Option<(i32, i32)> {
     (group > 0 && foreground > 0).then_some((group, foreground))
 }
 
+pub(crate) fn tooltip(widget: &impl IsA<gtk::Widget>, label: &str) {
+    widget.set_tooltip_text(Some(label));
+    widget
+        .as_ref()
+        .update_property(&[gtk::accessible::Property::Label(label)]);
+}
+
 pub(crate) struct TerminalWindow {
+    catalog: RefCell<Catalog>,
+    add_button: gtk::Button,
+    settings_button: gtk::ToggleButton,
     window: gtk::ApplicationWindow,
     notebook: gtk::Notebook,
     panel: SettingsPanel,
@@ -179,6 +191,12 @@ impl TerminalWindow {
         );
         // VTE's default foreground comes from its built-in ANSI palette.
         let default_foreground = gdk::RGBA::new(0.75, 0.75, 0.75, 1.0);
+        let add_button = gtk::Button::builder()
+            .label("+")
+            .action_name("win.new-tab")
+            .build();
+
+        let settings_button = gtk::ToggleButton::new();
         let controller = Rc::new_cyclic(|weak: &std::rc::Weak<Self>| {
             let weak = weak.clone();
             let panel = SettingsPanel::new(
@@ -197,6 +215,9 @@ impl TerminalWindow {
             panel.widget.set_visible(false);
             content.append(&panel.widget);
             Self {
+                catalog: RefCell::new(Catalog::load(&preferences.language)),
+                settings_button,
+                add_button,
                 window,
                 notebook,
                 panel,
@@ -210,15 +231,8 @@ impl TerminalWindow {
         });
 
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let add_button = gtk::Button::builder()
-            .label("+")
-            .tooltip_text("New Tab")
-            .action_name("win.new-tab")
-            .build();
-        add_button.update_property(&[gtk::accessible::Property::Label("New Tab")]);
-        let settings_button = gtk::ToggleButton::builder().label("Settings").build();
         let weak = Rc::downgrade(&controller);
-        settings_button.connect_toggled(move |button| {
+        controller.settings_button.connect_toggled(move |button| {
             if let Some(window) = weak.upgrade() {
                 window.panel.widget.set_visible(button.is_active());
                 if !button.is_active() {
@@ -226,8 +240,8 @@ impl TerminalWindow {
                 }
             }
         });
-        controls.append(&add_button);
-        controls.append(&settings_button);
+        controls.append(&controller.add_button);
+        controls.append(&controller.settings_button);
         controller
             .notebook
             .set_action_widget(&controls, gtk::PackType::End);
@@ -271,6 +285,7 @@ impl TerminalWindow {
             }
         });
         controller.watch_focus();
+        controller.translate();
         controller.add_tab();
         controller
     }
@@ -420,15 +435,17 @@ impl TerminalWindow {
         self.apply_appearance(&terminal, &preferences);
         Self::apply_scrolling(&terminal, &preferences);
         drop(preferences);
-        let title = format!("Terminal {}", self.next_tab_number.get());
+        let number = self.next_tab_number.get();
+        let title = self.catalog.borrow().title(number);
         self.next_tab_number.set(self.next_tab_number.get() + 1);
-        let (row, title_label, activity_marker) = self.tab_label(&title, &terminal);
+        let (row, title_label, activity_marker, close) = self.tab_label(&title, &terminal);
         let spawn_cancel = gio::Cancellable::new();
         self.tabs.borrow_mut().push(Tab {
             terminal: terminal.clone(),
             spawn_cancel: spawn_cancel.clone(),
             title_label,
-            default_title: title,
+            number,
+            close,
             manual_title: RefCell::new(None),
             shell_pid: Cell::new(None),
             activity_marker,
@@ -451,7 +468,9 @@ impl TerminalWindow {
             if let Some(window) = weak.upgrade() {
                 let preferences = window.preferences.borrow();
                 if preferences.use_vte_titles {
-                    window.with_tab(terminal, |tab| tab.refresh_title(&preferences));
+                    window.with_tab(terminal, |tab| {
+                        tab.refresh_title(&preferences, &window.catalog.borrow())
+                    });
                 }
             }
         };
@@ -499,7 +518,10 @@ impl TerminalWindow {
                         if let Some(window) = weak.upgrade() {
                             window.with_tab(&terminal, |tab| {
                                 tab.shell_pid.set(Some(pid));
-                                tab.refresh_title(&window.preferences.borrow());
+                                tab.refresh_title(
+                                    &window.preferences.borrow(),
+                                    &window.catalog.borrow(),
+                                );
                             });
                         }
                     }
@@ -511,7 +533,15 @@ impl TerminalWindow {
                         }
                     }
                     Err(error) if !error.matches(gio::IOErrorEnum::Cancelled) => {
-                        terminal.feed(format!("Could not start shell: {error}\r\n").as_bytes());
+                        if let Some(window) = weak.upgrade() {
+                            let mut message = window.catalog.borrow().with(
+                                Msg::ShellError,
+                                "error",
+                                &error.to_string(),
+                            );
+                            message.retain(|ch| !ch.is_control());
+                            terminal.feed(format!("{message}\r\n").as_bytes());
+                        }
                     }
                     Err(_) => {}
                 }
@@ -554,7 +584,30 @@ impl TerminalWindow {
         terminal.set_color_background(&background);
     }
 
+    fn translate(&self) {
+        let c = self.catalog.borrow();
+        let preferences = self.preferences.borrow();
+        self.panel.translate(&c, &preferences.language);
+        self.settings_button.set_label(&c.text(Msg::Settings));
+        tooltip(&self.add_button, &c.text(Msg::NewTab));
+        self.search.translate(&c);
+        for tab in self.tabs.borrow().iter() {
+            tooltip(&tab.close, &c.text(Msg::CloseTab));
+            tooltip(&tab.activity_marker, &c.text(Msg::NewOutput));
+            tab.refresh_title(&preferences, &c);
+        }
+    }
+
     fn update_preferences(&self, change: PreferenceChange) {
+        if let PreferenceChange::Language(tag) = &change
+            && *tag == self.preferences.borrow().language
+        {
+            return;
+        }
+        let reload = matches!(
+            change,
+            PreferenceChange::Reload | PreferenceChange::Language(_)
+        );
         let resize = matches!(
             change,
             PreferenceChange::X11Height(_)
@@ -581,6 +634,8 @@ impl TerminalWindow {
         let preferences = {
             let mut preferences = self.preferences.borrow_mut();
             match change {
+                PreferenceChange::Language(tag) => preferences.language = tag,
+                PreferenceChange::Reload => (),
                 PreferenceChange::Font(font) => preferences.font = Some(font),
                 PreferenceChange::Foreground(color) => preferences.foreground = Some(color),
                 PreferenceChange::Background(color) => preferences.background = Some(color),
@@ -613,7 +668,10 @@ impl TerminalWindow {
             }
             preferences.clone()
         };
-        if resize {
+        if reload {
+            self.catalog.replace(Catalog::load(&preferences.language));
+            self.translate();
+        } else if resize {
             if self.is_x11 {
                 self.place_window(&preferences, x11::MonitorTarget::Current);
             } else {
@@ -635,16 +693,17 @@ impl TerminalWindow {
                 tab.activity_marker.set_visible(false);
             }
         }
-        let error = preferences
-            .save()
-            .err()
-            .map(|error| format!("Could not save settings: {error}"));
+        let error = preferences.save().err().map(|error| {
+            self.catalog
+                .borrow()
+                .with(Msg::SaveError, "error", &error.to_string())
+        });
         self.panel.show_save_error(error.as_deref());
     }
 
     fn refresh_tab_titles(&self, preferences: &Preferences) {
         for tab in self.tabs.borrow().iter() {
-            tab.refresh_title(preferences);
+            tab.refresh_title(preferences, &self.catalog.borrow());
         }
     }
 
@@ -664,7 +723,7 @@ impl TerminalWindow {
         self: &Rc<Self>,
         title: &str,
         terminal: &vte4::Terminal,
-    ) -> (gtk::Box, gtk::Label, gtk::Label) {
+    ) -> (gtk::Box, gtk::Label, gtk::Label, gtk::Button) {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let label = gtk::Label::builder()
             .label(title)
@@ -675,17 +734,12 @@ impl TerminalWindow {
             .build();
         let close = gtk::Button::builder()
             .label("×")
-            .tooltip_text("Close Tab")
             .focus_on_click(false)
             .css_classes(["flat"])
             .build();
-        close.update_property(&[gtk::accessible::Property::Label("Close Tab")]);
-        let marker = gtk::Label::builder()
-            .label("●")
-            .tooltip_text("New output")
-            .visible(false)
-            .build();
-        marker.update_property(&[gtk::accessible::Property::Label("New output")]);
+        tooltip(&close, &self.catalog.borrow().text(Msg::CloseTab));
+        let marker = gtk::Label::builder().label("●").visible(false).build();
+        tooltip(&marker, &self.catalog.borrow().text(Msg::NewOutput));
         row.append(&label);
         row.append(&marker);
         row.append(&close);
@@ -710,6 +764,7 @@ impl TerminalWindow {
                     let weak = Rc::downgrade(&window);
                     let weak_terminal = terminal.downgrade();
                     rename_tab(
+                        &window.catalog.borrow(),
                         &tab.title_label,
                         tab.manual_title.borrow().is_some(),
                         move |name| {
@@ -718,7 +773,10 @@ impl TerminalWindow {
                             {
                                 window.with_tab(&terminal, |tab| {
                                     tab.manual_title.replace(name);
-                                    tab.refresh_title(&window.preferences.borrow());
+                                    tab.refresh_title(
+                                        &window.preferences.borrow(),
+                                        &window.catalog.borrow(),
+                                    );
                                 });
                             }
                         },
@@ -727,7 +785,7 @@ impl TerminalWindow {
             }
         });
         row.add_controller(rename);
-        (row, label, marker)
+        (row, label, marker, close)
     }
 
     fn active_terminal(&self) -> Option<vte4::Terminal> {
@@ -775,11 +833,12 @@ impl TerminalWindow {
         self.with_tab(terminal, |tab| {
             tab.close_prompt.replace(Some(cancel.clone()))
         });
+        let c = self.catalog.borrow();
         let dialog = gtk::AlertDialog::builder()
-            .message(format!("Close “{title}”?"))
-            .detail("A foreground command may still be running.")
+            .message(c.with(Msg::ClosePrompt, "title", &title))
+            .detail(c.text(Msg::Busy))
             .modal(true)
-            .buttons(["Cancel", "Close Tab"])
+            .buttons([c.text(Msg::Cancel), c.text(Msg::CloseTab)])
             .cancel_button(0)
             .default_button(0)
             .build();
@@ -824,6 +883,7 @@ impl TerminalWindow {
 }
 
 fn rename_tab(
+    c: &Catalog,
     label: &gtk::Label,
     has_manual_title: bool,
     update: impl Fn(Option<String>) + Clone + 'static,
@@ -831,10 +891,10 @@ fn rename_tab(
     let popover = gtk::Popover::new();
     let entry = gtk::Entry::builder()
         .text(label.label())
-        .placeholder_text("Tab name")
+        .placeholder_text(c.text(Msg::TabName))
         .build();
     let actions = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let reset = gtk::Button::with_label("Reset to Automatic Name");
+    let reset = gtk::Button::with_label(&c.text(Msg::ResetName));
     reset.set_sensitive(has_manual_title);
     actions.append(&entry);
     actions.append(&reset);

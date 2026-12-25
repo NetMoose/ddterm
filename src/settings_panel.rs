@@ -1,3 +1,5 @@
+use crate::i18n::{Catalog, Msg};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::{gdk, pango, prelude::*};
@@ -9,6 +11,8 @@ use crate::preferences::{
 use crate::tab_titles::TabTitleFormat;
 
 pub(crate) enum PreferenceChange {
+    Language(String),
+    Reload,
     Font(pango::FontDescription),
     Foreground(gdk::RGBA),
     Background(gdk::RGBA),
@@ -28,7 +32,14 @@ pub(crate) enum PreferenceChange {
     ScrollOnOutput(bool),
 }
 
+type Translation = Box<dyn Fn(&Catalog)>;
+
 pub(crate) struct SettingsPanel {
+    translations: Vec<Translation>,
+    updating: Rc<Cell<bool>>,
+    language: gtk::DropDown,
+    tags: Rc<RefCell<Vec<String>>>,
+    diagnostic: gtk::Label,
     pub(crate) widget: gtk::Box,
     scroll: gtk::ScrolledWindow,
     save_error: gtk::Label,
@@ -44,7 +55,16 @@ impl SettingsPanel {
         is_x11: bool,
         on_change: impl Fn(PreferenceChange) + 'static,
     ) -> Self {
-        let on_change = Rc::new(on_change);
+        let updating = Rc::new(Cell::new(false));
+        let on_change = Rc::new({
+            let updating = updating.clone();
+            move |change| {
+                if !updating.get() {
+                    on_change(change)
+                }
+            }
+        });
+        let mut translations: Vec<Translation> = Vec::new();
         let items = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(12)
@@ -61,7 +81,7 @@ impl SettingsPanel {
             .child(&items)
             .build();
         widget.add_css_class("ddterm-settings");
-        widget.update_property(&[gtk::accessible::Property::Label("Settings")]);
+
         widget.append(&scroll);
         widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let version = gtk::Label::builder()
@@ -83,7 +103,38 @@ impl SettingsPanel {
         save_error.add_css_class("error");
         items.append(&save_error);
 
-        let font_dialog = gtk::FontDialog::builder().title("Font and size").build();
+        let language = gtk::DropDown::from_strings(&[]);
+        let tags = Rc::new(RefCell::new(Vec::<String>::new()));
+        language.connect_selected_notify({
+            let tags = tags.clone();
+            let updating = updating.clone();
+            let on_change = on_change.clone();
+            move |dropdown| {
+                if updating.get() {
+                    return;
+                }
+                let tag = tags.borrow().get(dropdown.selected() as usize).cloned();
+                if let Some(tag) = tag {
+                    // GTK is still using the current model while emitting notify::selected.
+                    let on_change = on_change.clone();
+                    gtk::glib::idle_add_local_once(move || {
+                        on_change(PreferenceChange::Language(tag))
+                    });
+                }
+            }
+        });
+        append_setting(&mut translations, &items, Msg::Language, &language, None);
+        let reload = gtk::Button::new();
+        reload.connect_clicked({
+            let on_change = on_change.clone();
+            move |_| on_change(PreferenceChange::Reload)
+        });
+        items.append(&reload);
+        translations.push(Box::new(move |c| reload.set_label(&c.text(Msg::Reload))));
+        let diagnostic = wrapped_label();
+        diagnostic.add_css_class("error");
+        items.append(&diagnostic);
+        let font_dialog = gtk::FontDialog::new();
         let font = gtk::FontDialogButton::builder()
             .dialog(&font_dialog)
             .level(gtk::FontLevel::Font)
@@ -97,30 +148,29 @@ impl SettingsPanel {
                 }
             }
         });
-        append_setting(&items, "Font and size", &font, None);
+        translations.push(Box::new(move |c| font_dialog.set_title(&c.text(Msg::Font))));
+        append_setting(&mut translations, &items, Msg::Font, &font, None);
 
         let colors = [
             (
-                "Text color",
+                Msg::Foreground,
                 preferences.foreground.unwrap_or(default_foreground),
                 PreferenceChange::Foreground as fn(gdk::RGBA) -> PreferenceChange,
             ),
             (
-                "Background color",
+                Msg::Background,
                 preferences.background.unwrap_or(default_background),
                 PreferenceChange::Background,
             ),
         ];
         for (label, color, change) in colors {
-            let dialog = gtk::ColorDialog::builder()
-                .title(label)
-                .with_alpha(false)
-                .build();
-            let button = gtk::ColorDialogButton::new(Some(dialog));
+            let dialog = gtk::ColorDialog::builder().with_alpha(false).build();
+            let button = gtk::ColorDialogButton::new(Some(dialog.clone()));
             button.set_rgba(&color);
+            translations.push(Box::new(move |c| dialog.set_title(&c.text(label))));
             let on_change = on_change.clone();
             button.connect_rgba_notify(move |button| on_change(change(button.rgba())));
-            append_setting(&items, label, &button, None);
+            append_setting(&mut translations, &items, label, &button, None);
         }
 
         let transparency = spin_button(0, 100, i32::from(preferences.transparency));
@@ -128,7 +178,13 @@ impl SettingsPanel {
             let on_change = on_change.clone();
             move |spin| on_change(PreferenceChange::Transparency(spin.value_as_int() as u8))
         });
-        append_setting(&items, "Background transparency", &transparency, Some("%"));
+        append_setting(
+            &mut translations,
+            &items,
+            Msg::Transparency,
+            &transparency,
+            Some(Msg::Percent),
+        );
 
         let (height, unit) = if is_x11 {
             (
@@ -137,7 +193,7 @@ impl SettingsPanel {
                     X11_MAX_HEIGHT,
                     i32::from(preferences.x11_height),
                 ),
-                "%",
+                Msg::Percent,
             )
         } else {
             (
@@ -146,7 +202,7 @@ impl SettingsPanel {
                     WAYLAND_MAX_HEIGHT,
                     preferences.wayland_height,
                 ),
-                "px",
+                Msg::Pixels,
             )
         };
         height.connect_value_changed({
@@ -160,7 +216,7 @@ impl SettingsPanel {
                 });
             }
         });
-        append_setting(&items, "Window height", &height, Some(unit));
+        append_setting(&mut translations, &items, Msg::Height, &height, Some(unit));
 
         if is_x11 {
             let width = spin_button(
@@ -172,9 +228,15 @@ impl SettingsPanel {
                 let on_change = on_change.clone();
                 move |spin| on_change(PreferenceChange::X11Width(spin.value_as_int() as u8))
             });
-            append_setting(&items, "Window width", &width, Some("%"));
+            append_setting(
+                &mut translations,
+                &items,
+                Msg::Width,
+                &width,
+                Some(Msg::Percent),
+            );
 
-            let edge = gtk::DropDown::from_strings(&["Top", "Bottom"]);
+            let edge = translated_list(&mut translations, vec![Msg::Top, Msg::Bottom]);
             edge.set_selected(match preferences.x11_edge {
                 WindowEdge::Top => 0,
                 WindowEdge::Bottom => 1,
@@ -190,9 +252,9 @@ impl SettingsPanel {
                     on_change(PreferenceChange::X11Edge(edge));
                 }
             });
-            append_setting(&items, "Window edge", &edge, None);
+            append_setting(&mut translations, &items, Msg::Edge, &edge, None);
 
-            let follow_pointer = gtk::CheckButton::with_label("Show on monitor under pointer");
+            let follow_pointer = check_button(&mut translations, Msg::Pointer);
             follow_pointer.set_active(preferences.show_on_pointer_monitor);
             follow_pointer.connect_toggled({
                 let on_change = on_change.clone();
@@ -201,10 +263,12 @@ impl SettingsPanel {
             items.append(&follow_pointer);
         }
 
-        let use_titles = gtk::CheckButton::with_label("Use VTE titles");
+        let use_titles = check_button(&mut translations, Msg::VteTitles);
         use_titles.set_active(preferences.use_vte_titles);
-        let format =
-            gtk::DropDown::from_strings(&TabTitleFormat::OPTIONS.map(|(_, label, _)| label));
+        let format = translated_list(
+            &mut translations,
+            TabTitleFormat::OPTIONS.map(|(_, label, _)| label).to_vec(),
+        );
         format.set_selected(preferences.tab_title_format.position());
         format.set_sensitive(preferences.use_vte_titles);
         use_titles.connect_toggled({
@@ -226,37 +290,37 @@ impl SettingsPanel {
             }
         });
         items.append(&use_titles);
-        append_setting(&items, "Tab title format", &format, None);
+        append_setting(&mut translations, &items, Msg::TitleFormat, &format, None);
 
         let toggles = [
             (
-                "Open new tabs in current directory",
+                Msg::Inherit,
                 preferences.inherit_working_directory,
                 PreferenceChange::InheritWorkingDirectory as fn(bool) -> PreferenceChange,
             ),
             (
-                "Highlight background tab activity",
+                Msg::Highlight,
                 preferences.highlight_tab_activity,
                 PreferenceChange::HighlightTabActivity,
             ),
             (
-                "Hide on focus loss",
+                Msg::Hide,
                 preferences.hide_on_focus_loss,
                 PreferenceChange::HideOnFocusLoss,
             ),
             (
-                "Confirm closing busy tabs",
+                Msg::Confirm,
                 preferences.confirm_close_busy_tab,
                 PreferenceChange::ConfirmCloseBusyTab,
             ),
             (
-                "Scroll on output",
+                Msg::Scroll,
                 preferences.scroll_on_output.unwrap_or(scroll_defaults.1),
                 PreferenceChange::ScrollOnOutput,
             ),
         ];
         for (label, active, change) in toggles {
-            let toggle = gtk::CheckButton::with_label(label);
+            let toggle = check_button(&mut translations, label);
             toggle.set_active(active);
             let on_change = on_change.clone();
             toggle.connect_toggled(move |button| on_change(change(button.is_active())));
@@ -269,19 +333,61 @@ impl SettingsPanel {
             preferences.scrollback_lines.unwrap_or(scroll_defaults.0),
         );
         scrollback.set_width_chars(10);
-        scrollback.set_tooltip_text(Some(
-            "-1 keeps unlimited history. Lowering the limit can discard older output.",
-        ));
+        translations.push(Box::new({
+            let scrollback = scrollback.clone();
+            move |c| scrollback.set_tooltip_text(Some(&c.text(Msg::HistoryHint)))
+        }));
         scrollback.connect_value_changed(move |spin| {
             on_change(PreferenceChange::ScrollbackLines(spin.value_as_int()));
         });
-        append_setting(&items, "Scrollback lines", &scrollback, Some("per tab"));
+        append_setting(
+            &mut translations,
+            &items,
+            Msg::History,
+            &scrollback,
+            Some(Msg::PerTab),
+        );
 
         Self {
+            translations,
+            updating,
+            language,
+            tags,
+            diagnostic,
             widget,
             scroll,
             save_error,
         }
+    }
+
+    pub(crate) fn translate(&self, c: &Catalog, choice: &str) {
+        self.updating.set(true);
+        self.widget
+            .update_property(&[gtk::accessible::Property::Label(&c.text(Msg::Settings))]);
+        let mut tags = vec!["auto".to_string()];
+        let names = gtk::StringList::new(&[&c.text(Msg::System)]);
+        for (tag, name) in &c.languages {
+            tags.push(tag.clone());
+            names.append(name);
+        }
+        let selected = tags
+            .iter()
+            .position(|tag| tag == choice)
+            .unwrap_or_else(|| {
+                tags.push(choice.to_owned());
+                names.append(choice);
+                tags.len() - 1
+            });
+        self.tags.replace(tags);
+        self.language.set_model(Some(&names));
+        self.language.set_selected(selected as u32);
+        for translate in &self.translations {
+            translate(c);
+        }
+        let diagnostic = c.diagnostic();
+        self.diagnostic.set_text(&diagnostic);
+        self.diagnostic.set_visible(!diagnostic.is_empty());
+        self.updating.set(false);
     }
 
     pub(crate) fn show_save_error(&self, message: Option<&str>) {
@@ -295,22 +401,76 @@ impl SettingsPanel {
     }
 }
 
+fn wrapped_label() -> gtk::Label {
+    gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(pango::WrapMode::WordChar)
+        .max_width_chars(32)
+        .build()
+}
+
+fn check_button(translations: &mut Vec<Translation>, key: Msg) -> gtk::CheckButton {
+    let button = gtk::CheckButton::new();
+    let label = wrapped_label();
+    button.set_child(Some(&label));
+    let check = button.clone();
+    translations.push(Box::new(move |c| {
+        let text = c.text(key);
+        label.set_text(&text);
+        check.update_property(&[gtk::accessible::Property::Label(&text)]);
+    }));
+    button
+}
+
+fn translated_list(translations: &mut Vec<Translation>, keys: Vec<Msg>) -> gtk::DropDown {
+    let dropdown = gtk::DropDown::from_strings(&vec![""; keys.len()]);
+    translations.push(Box::new({
+        let dropdown = dropdown.clone();
+        move |c| {
+            let selected = dropdown.selected();
+            let model: gtk::StringList = keys.iter().map(|key| c.text(*key)).collect();
+            dropdown.set_model(Some(&model));
+            dropdown.set_selected(selected);
+        }
+    }));
+    dropdown
+}
+
 fn append_setting(
+    translations: &mut Vec<Translation>,
     panel: &gtk::Box,
-    title: &str,
+    title: Msg,
     control: &impl IsA<gtk::Widget>,
-    unit: Option<&str>,
+    unit: Option<Msg>,
 ) {
     let control: &gtk::Widget = control.as_ref();
     let group = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    let label = gtk::Label::builder().label(title).xalign(0.0).build();
-    control.update_property(&[gtk::accessible::Property::Label(title)]);
+    let label = wrapped_label();
+    translations.push(Box::new({
+        let label = label.clone();
+        let control = control.clone();
+        move |c| {
+            let text = c.text(title);
+            label.set_text(&text);
+            control.update_property(&[gtk::accessible::Property::Label(&text)]);
+        }
+    }));
     group.append(&label);
     if let Some(unit) = unit {
         let value = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        control.update_property(&[gtk::accessible::Property::Description(unit)]);
+
         value.append(control);
-        value.append(&gtk::Label::new(Some(unit)));
+        let suffix = wrapped_label();
+        value.append(&suffix);
+        translations.push(Box::new({
+            let control = control.clone();
+            move |c| {
+                let text = c.text(unit);
+                suffix.set_text(&text);
+                control.update_property(&[gtk::accessible::Property::Description(&text)]);
+            }
+        }));
         group.append(&value);
     } else {
         group.append(control);

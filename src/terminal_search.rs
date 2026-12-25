@@ -1,3 +1,4 @@
+use crate::i18n::{Catalog, Msg};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -11,6 +12,7 @@ const MULTILINE: u32 = 0x0000_0400;
 
 pub(crate) struct TerminalSearch {
     pub(crate) widget: gtk::Box,
+    buttons: [(gtk::Button, Msg); 3],
     entry: gtk::Entry,
     feedback: gtk::Label,
     terminal: RefCell<Option<vte4::Terminal>>,
@@ -21,16 +23,13 @@ impl TerminalSearch {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         widget.add_css_class("ddterm-search");
         widget.set_visible(false);
-        let entry = gtk::Entry::builder()
-            .placeholder_text("Find in terminal")
-            .hexpand(true)
-            .build();
-        entry.update_property(&[gtk::accessible::Property::Label("Find in terminal")]);
-        let feedback = gtk::Label::new(Some("No matches"));
+        let entry = gtk::Entry::builder().hexpand(true).build();
+
+        let feedback = gtk::Label::new(None);
         feedback.set_visible(false);
-        let previous = search_button("go-up-symbolic", "Previous Match");
-        let next = search_button("go-down-symbolic", "Next Match");
-        let close = search_button("window-close-symbolic", "Close Search");
+        let previous = gtk::Button::from_icon_name("go-up-symbolic");
+        let next = gtk::Button::from_icon_name("go-down-symbolic");
+        let close = gtk::Button::from_icon_name("window-close-symbolic");
         widget.append(&entry);
         widget.append(&feedback);
         widget.append(&previous);
@@ -38,6 +37,11 @@ impl TerminalSearch {
         widget.append(&close);
 
         let search = Rc::new(Self {
+            buttons: [
+                (previous.clone(), Msg::Previous),
+                (next.clone(), Msg::Next),
+                (close.clone(), Msg::CloseSearch),
+            ],
             widget,
             entry,
             feedback,
@@ -83,6 +87,17 @@ impl TerminalSearch {
         });
         search.widget.add_controller(keys);
         search
+    }
+
+    pub(crate) fn translate(&self, c: &Catalog) {
+        let find = c.text(Msg::Find);
+        self.entry.set_placeholder_text(Some(&find));
+        self.entry
+            .update_property(&[gtk::accessible::Property::Label(&find)]);
+        self.feedback.set_text(&c.text(Msg::NoMatches));
+        for (button, key) in &self.buttons {
+            crate::window::tooltip(button, &c.text(*key));
+        }
     }
 
     pub(crate) fn open(&self, terminal: vte4::Terminal) {
@@ -154,11 +169,4 @@ impl TerminalSearch {
     fn show_result(&self, found: bool) {
         self.feedback.set_visible(!found);
     }
-}
-
-fn search_button(icon: &str, label: &str) -> gtk::Button {
-    let button = gtk::Button::from_icon_name(icon);
-    button.set_tooltip_text(Some(label));
-    button.update_property(&[gtk::accessible::Property::Label(label)]);
-    button
 }

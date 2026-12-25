@@ -43,6 +43,7 @@ impl WindowEdge {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Preferences {
+    pub(crate) language: String,
     pub(crate) font: Option<pango::FontDescription>,
     pub(crate) foreground: Option<gdk::RGBA>,
     pub(crate) background: Option<gdk::RGBA>,
@@ -66,6 +67,7 @@ pub(crate) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            language: "auto".into(),
             font: None,
             foreground: None,
             background: None,
@@ -127,6 +129,7 @@ impl Preferences {
             });
 
         Self {
+            language: language(&data),
             font,
             foreground: color("foreground"),
             background: color("background"),
@@ -176,6 +179,7 @@ impl Preferences {
             fs::create_dir_all(parent)?;
         }
         let data = glib::KeyFile::new();
+        data.set_string(GROUP, "language", &self.language);
         if let Some(font) = &self.font {
             data.set_string(GROUP, "font", &font.to_string());
         }
@@ -224,6 +228,19 @@ impl Preferences {
     }
 }
 
+fn language(data: &glib::KeyFile) -> String {
+    data.string(GROUP, "language")
+        .ok()
+        .and_then(|s| crate::i18n::tag(&s))
+        .unwrap_or_else(|| "auto".into())
+}
+
+pub(crate) fn saved_language() -> String {
+    let data = glib::KeyFile::new();
+    let _ = data.load_from_file(settings_path(), glib::KeyFileFlags::NONE);
+    language(&data)
+}
+
 fn settings_path() -> PathBuf {
     glib::user_config_dir().join("ddterm/settings.ini")
 }
@@ -243,6 +260,21 @@ mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn language_is_optional_and_normalized() {
+        let data = glib::KeyFile::new();
+        assert_eq!(language(&data), "auto");
+        for (input, expected) in [
+            ("auto", "auto"),
+            ("not a tag", "auto"),
+            ("pt_br", "pt-BR"),
+            ("fr", "fr"),
+        ] {
+            data.set_string(GROUP, "language", input);
+            assert_eq!(language(&data), expected);
         }
     }
 
@@ -337,6 +369,7 @@ mod tests {
         assert!(!defaults.contains("scrollback-lines"));
         assert!(!defaults.contains("scroll-on-output"));
         let expected = Preferences {
+            language: "ru".into(),
             font: Some(pango::FontDescription::from_string("Monospace Bold 15")),
             foreground: Some(gdk::RGBA::parse("#acbdce").unwrap()),
             background: Some(gdk::RGBA::parse("#123456").unwrap()),
@@ -357,6 +390,7 @@ mod tests {
         };
         expected.save_to(&path).unwrap();
         let restored = Preferences::load_from(&path);
+        assert_eq!(restored.language, expected.language);
         assert_eq!(restored.font, expected.font);
         assert_eq!(restored.foreground, expected.foreground);
         assert_eq!(restored.background, expected.background);
