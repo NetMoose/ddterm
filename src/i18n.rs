@@ -54,7 +54,6 @@ messages! {
     Scroll => "scroll",
     History => "history",
     HistoryHint => "history-hint",
-    PerTab => "per-tab",
     Find => "find",
     NoMatches => "no-matches",
     Previous => "previous",
