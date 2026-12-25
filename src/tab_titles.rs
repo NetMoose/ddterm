@@ -1,3 +1,4 @@
+use crate::i18n::Msg;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -9,10 +10,10 @@ pub(crate) enum TabTitleFormat {
 }
 
 impl TabTitleFormat {
-    pub(crate) const OPTIONS: [(Self, &str, &str); 3] = [
-        (Self::Full, "Full Path", "full"),
-        (Self::Abbreviated, "Abbreviated Path", "abbreviated"),
-        (Self::LastSegment, "Last Segment", "last-segment"),
+    pub(crate) const OPTIONS: [(Self, Msg, &str); 3] = [
+        (Self::Full, Msg::Full, "full"),
+        (Self::Abbreviated, Msg::Abbreviated, "abbreviated"),
+        (Self::LastSegment, Msg::LastSegment, "last-segment"),
     ];
 
     pub(crate) fn from_key(key: &str) -> Option<Self> {
@@ -133,17 +134,17 @@ mod tests {
     fn preserves_non_path_titles_and_uses_fallbacks() {
         let home = Path::new("/home/andrey");
         let directory = Some(Path::new("/tmp/проекты/hello world"));
-        let arbitrary = Some("Editor /someone/tmp/проекты/hello world");
+        let arbitrary = "Editor /someone/tmp/проекты/hello world";
         assert_eq!(
-            format_title(Abbreviated, arbitrary, directory, home, "Terminal 2"),
-            arbitrary.unwrap()
+            format_title(Abbreviated, Some(arbitrary), directory, home, "Terminal 2"),
+            arbitrary
         );
         assert_eq!(
             format_title(Abbreviated, None, directory, home, "Terminal 2"),
             "/t/п/hello world"
         );
         assert_eq!(
-            format_title(LastSegment, arbitrary, directory, home, "Terminal 2"),
+            format_title(LastSegment, Some(arbitrary), directory, home, "Terminal 2"),
             "hello world"
         );
         assert_eq!(
@@ -152,11 +153,11 @@ mod tests {
         );
         for format in [Full, Abbreviated, LastSegment] {
             assert_eq!(
-                format_title(format, Some(" \n "), None, home, "Terminal 2"),
-                "Terminal 2"
+                format_title(format, Some(" \n "), None, home, "Терминал 2"),
+                "Терминал 2"
             );
             assert_eq!(
-                format_title(format, Some("npm\nwatch"), None, home, "Terminal 2"),
+                format_title(format, Some("npm\nwatch"), None, home, "Терминал 2"),
                 "npm watch"
             );
         }

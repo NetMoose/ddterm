@@ -1,3 +1,4 @@
+mod i18n;
 mod preferences;
 mod settings_panel;
 mod tab_titles;
@@ -7,34 +8,41 @@ mod x11;
 
 use std::cell::OnceCell;
 use std::env;
-use std::ffi::OsStr;
+use std::path::Path;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
 const APP_ID: &str = "com.github.NetMoose.ddterm";
 const VERSION: &str = concat!("ddterm ", env!("CARGO_PKG_VERSION"));
-const USAGE: &str = "Usage: ddterm toggle | --version | -V | --help | -h";
+const COMMANDS: &str = "ddterm toggle | --version | -V | --help | -h | --check-translations PATH";
 
 fn main() -> glib::ExitCode {
     let mut args = env::args_os().skip(1);
     let command = args.next();
-    if args.next().is_some() {
-        eprintln!("{USAGE}");
-        return glib::ExitCode::FAILURE;
-    }
-    match command.as_deref().and_then(OsStr::to_str) {
-        Some("--version" | "-V") => {
+    match (command.as_deref().and_then(|s| s.to_str()), args.next()) {
+        (Some("--version" | "-V"), None) => {
             println!("{VERSION}");
             return glib::ExitCode::SUCCESS;
         }
-        Some("--help" | "-h") => {
-            println!("{USAGE}");
-            return glib::ExitCode::SUCCESS;
+        (Some("--check-translations"), Some(path)) if args.next().is_none() => {
+            return match i18n::check(Path::new(&path)) {
+                Ok(()) => glib::ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    glib::ExitCode::FAILURE
+                }
+            };
         }
-        Some("toggle") => (),
-        _ => {
-            eprintln!("{USAGE}");
+        (Some("toggle"), None) => (),
+        (option, extra) => {
+            let catalog = i18n::Catalog::load(&preferences::saved_language());
+            let usage = catalog.with(i18n::Msg::Usage, "command", COMMANDS);
+            if matches!(option, Some("--help" | "-h")) && extra.is_none() {
+                println!("{usage}");
+                return glib::ExitCode::SUCCESS;
+            }
+            eprintln!("{usage}");
             return glib::ExitCode::FAILURE;
         }
     }

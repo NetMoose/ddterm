@@ -35,5 +35,7 @@ if [ "$banner" != "ddterm $version" ] ||
 fi
 printf '%s\n' "$version" > "$bundle/VERSION"
 archive=${1:-"$release_dir/ddterm-$version-linux-amd64.tar.gz"}
-tar -czf "$archive" -C "$bundle" ddterm VERSION lib licenses
+install -d "$bundle/locales"
+install -m644 locales/*.ftl "$bundle/locales/"
+tar -czf "$archive" -C "$bundle" ddterm VERSION lib licenses locales
 printf '%s\n' "$archive"
